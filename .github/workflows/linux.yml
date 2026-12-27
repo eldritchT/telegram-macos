@@ -1,0 +1,61 @@
+name: Linux x86_64
+
+# Builds and packages the desktop app for Linux x86_64 on Ubuntu 22.04 (the
+# oldest system in packages/TelegramHost/package.json) and uploads the archive
+# as an artifact. Started by hand only (owner 2026-12-24): pull requests start
+# no CI.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-x86_64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+          df -h /
+      - name: Submodules
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          for try in 1 2 3 4; do
+            git submodule update --init -- packages/Loom third-party/widget-sandbox \
+              submodules/tlottie submodules/tinyasr submodules/libprisma submodules/tg_owt submodules/tgcalls && break
+            [ $try = 4 ] && exit 1
+            sleep $((try * 10))
+          done
+          for try in 1 2 3 4; do
+            rm -rf submodules/telegram-ios
+            git clone --filter=blob:none --single-branch --branch loom-macos-pin \
+              https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios && break
+            [ $try = 4 ] && exit 1
+            sleep $((try * 10))
+          done
+          for try in 1 2 3 4; do
+            git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine third-party/td/td && break
+            [ $try = 4 ] && exit 1
+            sleep $((try * 10))
+          done
+      - name: Build and package
+        run: |
+          docker build -t telegram-linux-x86_64 - < tools/package-app/ubuntu-22.04.Dockerfile
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD" -w "$PWD" \
+            telegram-linux-x86_64 \
+            python3 -B tools/package-app/package.py --tree packages/TelegramHost --oldest-system Telegram-linux-x86_64
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: Telegram-linux-x86_64
+          path: Telegram-linux-x86_64.tar.gz
+          if-no-files-found: error
