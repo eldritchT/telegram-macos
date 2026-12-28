@@ -149,21 +149,17 @@ public class PeerListSession<Context: AccountContextProtocol> {
         self.stateSignal.set(self.stateValue.modify(f))
     }
 
+    func changeState(_ f: (inout PeerListState) -> Void) {
+        updateState { var current = $0; f(&current); return current }
+    }
+
     public func selectFilter(_ filter: ChatListFilter) {
-        self.updateState { current in
-            var current = current
-            current.filterData = current.filterData.withUpdatedFilter(filter)
-            return current
-        }
+        changeState { $0.filterData = $0.filterData.withUpdatedFilter(filter) }
     }
 
     public func updateHiddenItemsState(_ f:(PeerListHiddenItems)->PeerListHiddenItems) {
 
-        updateState { current in
-            var current = current
-            current.hiddenItems = f(current.hiddenItems)
-            return current
-        }
+        changeState { $0.hiddenItems = f($0.hiddenItems) }
 
         let value = self.stateValue.with { $0.hiddenItems.archive }
         FastSettings.archiveStatus = value
@@ -227,9 +223,6 @@ public class PeerListSession<Context: AccountContextProtocol> {
                 }
             }
         }
-        actionsDisposable.add((stateUpdater |> map { $0.contactsSort } |> distinctUntilChanged |> deliverOnMainQueue).start(next: { [weak list] sort in
-            list?.set("byName", .bool(sort == .name))
-        }))
         let opensOnPress = stateUpdater |> map { $0.splitState != .single } |> distinctUntilChanged |> deliverOnMainQueue
         contactsLayoutDisposable.set(opensOnPress.start(next: { [weak list] opensOnPress in
             guard let list else { return }
@@ -277,12 +270,10 @@ public class PeerListSession<Context: AccountContextProtocol> {
     }
 
     public func makeHashtag(_ hashtag: PeerListState.Hashtag, cached: CachedSearchMessages? = nil) {
-        self.updateState { current in
-            var current = current
+        changeState { current in
             current.hashtag = hashtag
             current.selectedTag = hashtag.mode
             current.searchQuery = hashtag.text
-            return current
         }
 
         self.pane.searchView.setString(hashtag.text)
@@ -441,12 +432,10 @@ public class PeerListSession<Context: AccountContextProtocol> {
         }
         let updateSearch: (SearchState) -> Void = { [weak self] state in
             let reset = self?.commands.decide("editSearch", .string(state.request), .bool(self?.state?.hashtag != nil)).isTruthy == true
-            updateState { current in
-                var current = current
+            self?.changeState { current in
                 current.searchState = state.state
                 current.searchQuery = state.request
                 if reset { current.clearSearchTags() }
-                return current
             }
             if self?.searchesPeople == true { self?.contactsList?.set("query", .string(state.request)) }
             if let self {
@@ -552,11 +541,9 @@ public class PeerListSession<Context: AccountContextProtocol> {
         }, selectSearchTag: { [weak self] selected in
             guard let self else { return }
             let reset = self.commands.decide("selectTag", .int(Int(self.state?.selectedTag.rawValue ?? 0)), .int(Int(selected.rawValue))).isTruthy
-            self.updateState { current in
-                var current = current
+            changeState { current in
                 current.selectedTag = selected
                 if reset { current.clearSearchTags() }
-                return current
             }
             self.selectSearchSection(selected)
         }, setPeerAsTag: { [weak self] peer in
@@ -812,6 +799,7 @@ public class PeerListSession<Context: AccountContextProtocol> {
 
         switch entryId {
         case let .chatId(.chatList(peerId), _, _):
+            let wasCurrentPage = navigationController?.controller === page
             if openAsTopics {
                 ForumUI.open(peerId, addition: false, context: context, threadId: threadId, fullWidth: fullWidthTopics, navigationStyle: selectionStyle)
             } else if mode.isSavedMessages {
@@ -825,7 +813,7 @@ public class PeerListSession<Context: AccountContextProtocol> {
                     context.openChat(.peer(peerId), in: navigation, focus: .init(messageId: messageId), action: initialAction, additional: addition, animated: animated, style: animated ? .push : ViewControllerStyle.none, instant: instantSelection)
                 }
             }
-            if navigationController?.controller !== page {
+            if !wasCurrentPage {
                 navigationController?.back(animated: !instantSelection)
             }
         case let .chatId(.forum(threadId), peerId, _):
@@ -840,11 +828,7 @@ public class PeerListSession<Context: AccountContextProtocol> {
                 if current?.mode.isForum == true {
                     navigationController?.back(animated: !instantSelection)
                 }
-                self.updateState { current in
-                    var current = current
-                    current.clearSearchTags()
-                    return current
-                }
+                changeState { $0.clearSearchTags() }
                 self.pane.searchView.cancelSearch()
                 self.pane.searchView.change(state: .None, !instantSelection)
                 ForumUI.open(peerId, addition: false, context: context, threadId: threadId, navigationStyle: selectionStyle)
@@ -919,8 +903,11 @@ public class PeerListSession<Context: AccountContextProtocol> {
             context.window.set(key, modifiers, with: self, priority: priority, LoomModals.pageKey(in: context.window, of: page) { [weak self] _ in
                 if let search = self?.activeLoomSearch {
                     search.moveLoomSearchSelection(direction, wraps: wraps)
-                } else if self?.pane.searchView.state == .None || self?.searchesPeople == true {
-                    _ = self?.moveListSelection?(direction, wraps)
+                } else if let self, self.pane.searchView.state == .None || self.searchesPeople {
+                    #if !os(macOS)
+                    if self.searchesPeople { (self.pane.searchView.input as? LoomViewInput)?.view?.updateNow() }
+                    #endif
+                    _ = self.moveListSelection?(direction, wraps)
                 }
                 return .invoked
             })
@@ -952,11 +939,9 @@ public class PeerListSession<Context: AccountContextProtocol> {
 
     private func updateHighlight(_ peerId: PeerId?) {
         guard !mode.isForumLike else { return }
-        updateState { current in
-            var current = current
+        changeState { current in
             current.selectedForum = peerId
             if peerId == nil { current.forumPeer = nil }
-            return current
         }
         forumPeerData.set(peerId.map(context.engine.chatListForum) ?? .single(nil))
     }
