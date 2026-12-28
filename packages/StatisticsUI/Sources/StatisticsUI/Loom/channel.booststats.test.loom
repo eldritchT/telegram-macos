@@ -36,6 +36,7 @@ test "group boost actions keep their targets" {
     ], peerId: "-1001")
     expect(element("boost-track").frame.height == 30)
     expect(element("boost-fill").frame.width == 200)
+    expect(element("boost").frame.height > 44)
     tap("boost")
     expectCall("navigate.boost", args: ["-1001", false])
     tap("giveaway")
@@ -77,4 +78,14 @@ test "the source fills the data with the gifts setting, and boosters link their 
     expect(element("booster.p").text == "Ann 1 Boost expires on " + expiryDate(1716206400))
     tap("load-more")
     expectCall("boosts.loadMore", args: ["-1001"])
+}
+
+test "boosters that still load are not called missing" {
+    set(source: ["status": ["level": 3, "boosts": 15, "current": 10, "next": 25], "prepaid": [], "boosters": [], "boosterCount": 0, "loadingMore": true, "canLoadMore": false, "link": ""])
+    handle("change", args: ["source"])
+    scroll(400)
+    expect(!element("empty-boosters").exists)
+    set(source: ["status": ["level": 3, "boosts": 15, "current": 10, "next": 25], "prepaid": [], "boosters": [], "boosterCount": 0, "loadingMore": false, "canLoadMore": false, "link": ""])
+    handle("change", args: ["source"])
+    expect(element("empty-boosters").exists)
 }

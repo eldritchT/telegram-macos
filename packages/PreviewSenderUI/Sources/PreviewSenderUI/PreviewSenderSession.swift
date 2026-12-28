@@ -689,12 +689,12 @@ private final class PreviewSenderSession {
         }
 
         if let caption {
-            textView.set(caption)
+            textView.set(caption, startsHistory: true)
         } else {
             let input = chat.presentation.interfaceState.inputState
             temporaryInputState = input
             setMessageEffect(chat.presentation.interfaceState.messageEffect)
-            textView.set(input)
+            textView.set(input, startsHistory: true)
             chat.setSendWindowText { [weak draft] in draft?.presentation.effectiveInput }
             chat.update {
                 $0.updatedInterfaceState { $0.withUpdatedInputState(ChatTextInputState()).withUpdatedMessageEffect(nil) }
@@ -1136,8 +1136,9 @@ private final class PreviewSenderSession {
         let current = capturePendingAction()
         FeatureFilePanelsHooks.filePanel(allowMultiple: key == nil, for: context.window, analyticsContext: analyticsContext) { [weak self] paths in
             guard let self, let paths, !paths.isEmpty, current(), self.canAcceptAdditionalMedia() else { return }
-            guard let key else { return self.insertAdditionUrls(paths.map { URL(fileURLWithPath: $0) }, route: .addPicker) }
-            let url = URL(fileURLWithPath: paths[0])
+            let urls = self.attachableFiles(paths)
+            guard let url = urls.first else { return }
+            guard let key else { return self.insertAdditionUrls(urls, route: .addPicker) }
             guard !self.renderWait.isRendering, let old = self._urls.first(where: { self.attachmentEdits.key($0) == key }), !self._urls.contains(url) else { return }
             if self.editedVideos.removeValue(forKey: old) != nil { PendingVideoRenders.shared.cancel(path: old.path) }
             self.updateAttachments { $0.replace(old, with: url, keepsPreview: false) }
@@ -1148,7 +1149,16 @@ private final class PreviewSenderSession {
         let dropAction = heldDrop
         heldDrop = nil
         guard !pendingActions.isClosed, !sent, canAcceptAdditionalMedia(), !paths.isEmpty, dropAction?.takeIfCurrent() == true else { return }
-        insertAdditionUrls(paths.map { URL(fileURLWithPath: $0) }, route: .addDrop)
+        let urls = attachableFiles(paths)
+        if !urls.isEmpty { insertAdditionUrls(urls, route: .addDrop) }
+    }
+
+    private func attachableFiles(_ paths: [String]) -> [URL] {
+        var rejectedSize: Int64?
+        let readable = readableFiles(paths.map { URL(fileURLWithPath: $0) }) { [context] in LoomAppUI.infoAbove($0, for: context.window) }
+        let urls = sendableFiles(readable, context: context) { rejectedSize = $0 }
+        if let rejectedSize { AppActions.perform(.featureShowFileLimit, context, rejectedSize) }
+        return urls
     }
 
     private func capturePendingAction() -> () -> Bool {
@@ -1618,7 +1628,7 @@ private final class PreviewSenderSession {
                 chat.sendFlight?.launch(from: source.0, rect: source.1)
             }
             chat.setSendWindowText { nil }
-            chat.sendAppFile(appFile, silent, nil, false, nil, caption, atDate)
+            chat.sendAppFileObserved(appFile, silent, nil, false, nil, caption, atDate, effect: draft.presentation.messageEffect, analyticsContext: analyticsContext)
             emoji?.closePopover()
             cleanup()
             call.send(event, [.string("sent"), .string("")])
@@ -1633,6 +1643,15 @@ private final class PreviewSenderSession {
                 chat.presentation.sendRefusal(for: item.map { medias[$0] }, cachedData: boosts.flatMap { (cachedData as? CachedChannelData)?.withUpdatedAppliedBoosts($0) })
             })
         if let refusal { return refuse(refusal, event: event, call: call) }
+        let sources = medias.compactMap { media -> URL? in
+            let resource = (media as? TelegramMediaFile)?.resource
+            let path = (resource as? LocalFileReferenceMediaResource)?.localFilePath ?? (resource as? LocalPathMediaResource)?.path
+            // An edited video that is still rendering has no file yet.
+            return path.flatMap { PendingVideoRenders.shared.info(for: $0) == nil ? URL(fileURLWithPath: $0) : nil }
+        }
+        if readableFiles(sources, refused: { [context] in LoomAppUI.infoAbove($0, for: context.window) }).count < sources.count {
+            return refuse(.preparing, event: event, call: call)
+        }
         let additionalMessage = check.sendsTextApart ? input : nil
         if additionalMessage != nil { input = ChatTextInputState() }
 
@@ -1659,7 +1678,7 @@ private final class PreviewSenderSession {
                 let batch: [Media] = state.payAmount.map { amount in
                     part.paid.map { TelegramMediaPaidContent(amount: amount, extendedMedia: medias[$0].map { .full(media: $0) }) }
                 } ?? Array(medias[part.items])
-                self.chat.sendMediasObserved(batch, input, part.isAlbum,
+                self.chat.sendMediasObserved(batch, index == 0 ? input : .init(), part.isAlbum,
                     index == 0 ? additionalMessage : nil, silent, atDate, false, effect, delivery.leading,
                     submission: submission, part: index + 1, spoilerIndices: Set(spoilers.indices.filter { spoilers[$0] }))
             }
@@ -2103,7 +2122,7 @@ private final class PreviewSenderSession {
         let text = String(state.inputText[range])
         let input: ChatPresentationInputQuery = types.contains(.emoji) || types.contains(.emojiFast)
             ? .emoji(text, firstWord: !types.contains(.emoji)) : .mention(query: text, includeRecent: false)
-        let query = chatContextQueryForSearchMention(chatLocations: [chat.chatLocation], input, currentQuery: suggestionQuery.current, context: context, filter: .filterSelf(includeNameless: true, includeInlineBots: false))
+        let query = chatContextQueryForSearchMention(chatLocations: [chat.chatLocation], input, currentQuery: suggestionQuery.current, context: context, excludeSelf: true)
         suggestionQuery.subscribe(query) { [weak self] transform in
             guard let self else { return }
             self.applySuggestions(transform(self.suggestionResult))
@@ -2203,7 +2222,7 @@ private final class PreviewSenderSession {
         snapshot.isPreparing = !isAppFile && (senderOptionsPending || !isCurrentMedia(mediaState) || mediaState.isPreparing)
         (snapshot.canCancelRender, snapshot.pendingRenderSend) = (renderWait.cancel != nil, renderWait.holdsSend)
         snapshot.captionLength = textView.string().trimmed.length
-        snapshot.captionDirty = initialCaptionState != textView.inputTextState.textInputState().withUpdatedRange(0..<0)
+        snapshot.hasChanges = initialCaptionState != textView.inputTextState.textInputState().withUpdatedRange(0..<0) || _urls.contains { editedVideos[$0] != nil || mediaState.editedData[$0] != nil }
         (snapshot.composerHeight, snapshot.hasEmojiPicker, snapshot.peerTitle) = (Double(composerHeight), emoji != nil, peer?.displayTitle ?? "")
         snapshot.paidMessageStarsPerItem = Int(chat.presentation.sendPaidMessageStars?.value ?? 0)
         if snapshot.paidMessageStarsPerItem > 0 && textView.interactions.presentation.length > 4096 {

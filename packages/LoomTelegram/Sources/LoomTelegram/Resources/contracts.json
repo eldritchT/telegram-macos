@@ -3013,10 +3013,10 @@
     },
     "GalleryControlsBar": {
       "family": "media", "version": 1, "protected": false,
-      "summary": "The media viewer's control bar around caller content (the album strip): author is the sender (name already shortened, full title, avatar image, optional heading and headingWidth, date text or \"\"), tools gives the bar width and stripWidth when available and says which tools apply (zoom with zoomIn and zoomOut enabled, rotate, save, share, more), hover is the part under the pointer (photo, name, date or \"\"). It emits galleryTool(id) for a tool, galleryAuthor and galleryDate for the sender and the date, galleryHover(part, hovering), galleryDismiss for the empty bar and galleryClose; the core performs them. The caller sizes the bar.",
+      "summary": "The media viewer's control bar around caller content (the album strip): author is the sender (name already shortened, full title, avatar image, optional heading and headingWidth, date text or \"\", dateLink false for a plain date), tools gives the bar width and stripWidth when available and says which tools apply (zoom with zoomIn and zoomOut enabled, rotate, save, share, more), hover is the part under the pointer (photo, name, date or \"\"). It emits galleryTool(id) for a tool, galleryAuthor and galleryDate for the sender and the date, galleryHover(part, hovering), galleryDismiss for the empty bar and galleryClose; the core performs them. The caller sizes the bar.",
       "parameters": ["author", "tools", "hover = \"\""],
       "events": {"galleryDismiss": [0], "galleryClose": [0], "galleryAuthor": [0], "galleryDate": [0], "galleryHover": [2], "galleryTool": [1]}, "ids": ["background", "close", "photo", "name", "date", "zoomOut", "zoomIn", "rotate", "fastSave", "share", "more"], "roles": ["button"], "sizes": {},
-      "sample": "author: [\"heading\": \"2 of 4\", \"headingWidth\": 320, \"name\": \"Ada Lovelace\", \"title\": \"Ada Lovelace\", \"avatar\": \"\", \"date\": \"12 March 2026 at 10:41\"], tools: [\"zoom\": true, \"zoomIn\": true, \"zoomOut\": true, \"rotate\": true, \"save\": true, \"share\": true, \"more\": true]"
+      "sample": "author: [\"heading\": \"2 of 4\", \"headingWidth\": 320, \"name\": \"Ada Lovelace\", \"title\": \"Ada Lovelace\", \"avatar\": \"\", \"date\": \"12 March 2026 at 10:41\", \"dateLink\": true], tools: [\"zoom\": true, \"zoomIn\": true, \"zoomOut\": true, \"rotate\": true, \"save\": true, \"share\": true, \"more\": true]"
     },
     "MediaPlate": {
       "family": "media", "version": 1, "protected": false,
@@ -7658,6 +7658,13 @@
       "events": {}, "ids": [], "roles": [], "sizes": {},
       "sample": ""
     },
+    "DatePicker": {
+      "family": "control", "version": 1, "protected": false,
+      "summary": "A date field of a dialog that opens the day picker; title is the chosen day and label names it for accessibility.",
+      "parameters": ["title", "width = 124", "height = 30", "glass = true", "label = \"\""],
+      "events": {}, "ids": [], "roles": ["button"], "sizes": {},
+      "sample": "title: \"Today\", width: 124, label: \"Date\""
+    },
     "GlassTimeField": {
       "family": "control", "version": 1, "protected": false,
       "summary": "A glass capsule time picker of fixed 30 point height and the given width.",
@@ -7747,7 +7754,7 @@
       "family": "chat", "version": 1, "protected": false,
       "summary": "Header action and back glyphs.",
       "parameters": ["icon", "width", "height", "id = \"\"", "close = false", "variant = \"action\""],
-      "allowedValues": {"variant": ["action", "back"], "id": ["call", "forum", "panel", "search", "menu", "done", "infoActive", "groupCall", "infoPanel", "pinnedList", "pinnedClose"]},
+      "allowedValues": {"variant": ["action", "back"], "id": ["call", "forum", "panel", "search", "menu", "done", "infoActive", "groupCall", "infoPanel", "pinnedList", "pinnedClose", "searchOlder", "searchNewer", "searchFrom", "searchCalendar"]},
       "events": {}, "ids": [], "roles": [], "sizes": {},
       "sample": "id: \"menu\", icon: \"icon.chatHeaderMore\", width: 20, height: 20"
     },

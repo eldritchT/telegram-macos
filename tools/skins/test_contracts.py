@@ -34,7 +34,7 @@ class ContractCoverageTests(unittest.TestCase):
         tokens = style.get("tokens", {})
         self.assertEqual(tokens.get("buttonHoverFallback"), 0)
         self.assertEqual(tokens.get("buttonFeedback"), 0)
-        allowed_rectangular = {"ChatSelectionActions.loom", "GlassSegments.loom", "RowSurface.loom"}
+        allowed_rectangular = {"ChatSelectionActions.loom", "GalleryCloseButton.loom", "GlassSegments.loom", "RowSurface.loom"}
         violations = []
         for folder in (root / "skins/tdesktop/components", root / "skins/desktop-base/components"):
             for path in sorted(folder.glob("*.loom")):
@@ -99,6 +99,50 @@ class ContractCoverageTests(unittest.TestCase):
         del blank_variant["contracts"]["Button"]["allowedValues"]
         with self.assertRaisesRegex(ValueError, "invalid default variant "):
             contracts["registry"](blank_variant)
+
+    def test_invalid_base_contract_is_rejected_in_any_order(self):
+        contracts = runpy.run_path(str(root / "tools/skins/contracts.py"))
+        for bad in (None, 42, []):
+            for order in (
+                {"Child": {"base": "Base"}, "Base": bad},
+                {"Base": bad, "Child": {"base": "Base"}},
+                {"Child": {"base": "Base"}, "Base": {"base": "Root"}, "Root": bad},
+            ):
+                with self.subTest(bad=bad, first=next(iter(order))):
+                    with self.assertRaisesRegex(ValueError, "Invalid contract "):
+                        contracts["registry"]({"contracts": order})
+
+    def test_quoted_default_preserves_literal_leading_dot(self):
+        contracts = runpy.run_path(str(root / "tools/skins/contracts.py"))
+        for value, allowed in (
+            ('"primary"', True),
+            ('.primary', True),
+            ('".primary"', False),
+            ('"..primary"', False),
+        ):
+            with self.subTest(value=value):
+                data = {
+                    "contracts": {
+                        "Button": {
+                            "parameters": [f"variant: String = {value}"],
+                            "allowedValues": {"variant": ["primary"]},
+                        }
+                    }
+                }
+                if allowed:
+                    self.assertIn("Button", contracts["registry"](data))
+                else:
+                    with self.assertRaisesRegex(ValueError, "invalid default variant"):
+                        contracts["registry"](data)
+        explicit_dot = {
+            "contracts": {
+                "Button": {
+                    "parameters": ['variant: String = ".primary"'],
+                    "allowedValues": {"variant": [".primary"]},
+                }
+            }
+        }
+        self.assertIn("Button", contracts["registry"](explicit_dot))
 
 
 if __name__ == "__main__":

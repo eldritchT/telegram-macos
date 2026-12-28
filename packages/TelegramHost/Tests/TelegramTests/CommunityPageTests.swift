@@ -22,7 +22,7 @@ final class CommunityPageTests: AccountPageTestCase {
     private static let folder = FileManager.default.temporaryDirectory.appendingPathComponent("telegram-" + UUID().uuidString), window = PortableWindow(size: TelegramStart.size)
     private static let friend = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(7_770_002)), bob = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(7_770_003))
     private static let topics = PeerId(namespace: Namespaces.Peer.CloudChannel, id: PeerId.Id._internalFromInt64Value(7_770_302))
-    private static var context: StartContext?, libraries: StartLibraries?, pages: LoomNavigationHost?, account: Disposable?, logger: Logger?, problem = "the account is not open"
+    private static var context: StartContext?, libraries: StartLibraries?, pages: LoomNavigationHost?, account: Disposable?, problem = "the account is not open"
 
     override class func setUp() {
         StartTheme.install()
@@ -30,22 +30,9 @@ final class CommunityPageTests: AccountPageTestCase {
         TelegramPeerAvatars.install()
         installChatListActions()
         do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let opened = try StartFolder(folder.appendingPathComponent("root"), warn: { _ in })
-            let shared = StartAccounts.open(opened, encryption: try XCTUnwrap(opened.encryption), usesTestServers: true), accounts = shared.openAccounts!
-            logger = .shared
-            let libraries = StartLibraries(shared, window: window), environment = LoomUIEnvironment { libraries.context() }, subscriptions = DisposableSet()
-            InputDataUIHooks.install(mainWindow: { window }, loomEnvironment: { _ in environment })
-            subscriptions.add(accounts.signIns.start(next: { request in
-                if let account = request?.account { OfflineAccountSeed.run(folder.path, account: account, accounts: accounts, accountManager: shared.accountManager, folder: folder.path) }
-            }))
-            subscriptions.add((accounts.states |> deliverOnMainQueue).start(next: { state in
-                context = context ?? state.primary.map { StartContext($0, shared: shared, window: window, environment: environment) }
-            }))
             let pages = LoomNavigationHost(LoomScreenHost(frame: .zero), window), main = LoomScreenHost(frame: .zero)
-            (self.libraries, self.pages, account) = (libraries, pages, subscriptions)
-            accounts.start()
-            _ = wait { context != nil }
+            (context, libraries, account) = try openOfflineAccount(in: folder, window: window) { environment in InputDataUIHooks.install(mainWindow: { window }, loomEnvironment: { _ in environment }) }
+            self.pages = pages
             context?.bindings = AccountContextBindings(rootNavigation: { pages }, mainController: { main })
         } catch {
             problem = "\(error)"
@@ -77,10 +64,7 @@ final class CommunityPageTests: AccountPageTestCase {
 
         let page = try XCTUnwrap(LoomScreens.controller("chatlist.community", context: context, state: ["communityId": key(id)]) as? LoomScreenController)
         page.loadViewIfNeeded(CGRect(origin: .zero, size: TelegramStart.size))
-        XCTAssertTrue(Self.wait {
-            guard case let .record(data)? = page.loomView?.runtime.value(of: "data") else { return false }
-            return data["items"]?.asList?.count == chats.count
-        })
+        XCTAssertTrue(Self.wait { if case let .record(data)? = page.loomView?.runtime.value(of: "data") { data["items"]?.asList?.count == chats.count } else { false } })
         return page
     }
 
@@ -119,7 +103,7 @@ final class CommunityPageTests: AccountPageTestCase {
     }
 
     func testTheChatsTheTopicsAndTheFoundMessagesOfACommunityOpen() throws {
-        let page = try community([], chats: [Self.friend, Self.bob, Self.topics]), bob = key(Self.bob).text
+        let page = try community([], chats: [Self.friend, Self.bob, Self.topics]), bob = key(Self.bob).text, context = try XCTUnwrap(Self.context)
         var log: [String] = []
         AppActions.register(.chatOpen) { _, chat in log.append("chat \(chat.location.peerId.toInt64())") }
         AppActions.register(.chatFocusMessage) { _, input in
@@ -127,7 +111,7 @@ final class CommunityPageTests: AccountPageTestCase {
             return true
         }
         AppActions.register(.chatFocusOrInvokeTopic) { _, input in
-            log.append("topic \(input.1) at \(input.3?.id ?? 0)")
+            log.append("topic \(input.1) at \(input.3?.id ?? 0)\(input.4.map { " \($0)" } ?? "")")
             return true
         }
         AppActions.register(.chatShowHashtagSearchMessages) { _, input in log.append("\(input.0) \(input.1)") }
@@ -137,6 +121,10 @@ final class CommunityPageTests: AccountPageTestCase {
                              "loading": false, "completed": true])
         for id in [901, 902] { page.handle("searchResult", [.string("message-\(bob)-0-\(id)")]) }
         XCTAssertEqual(log, ["chat " + bob, "message 901 in " + bob, "topic 5 at 902"])
+
+        _ = value(context.account.postbox.transaction { [post = message(902, in: Self.topics, thread: PeerId(5), "", at: 1)] in _ = $0.addMessages([post], location: .UpperHistoryBlock) })
+        execute(inapp: .followResolvedName(link: "", username: "_private_7770302", postId: 902, forceProfile: false, context: context, action: .openMedia(75), callback: { _, _, _, _ in }), window: Self.window)
+        XCTAssertTrue(Self.wait { log.last == "topic 5 at 902 openMedia(Optional(75))" })
 
         page.handle("open", [key(Self.topics)])
         XCTAssertTrue(Self.wait { chatListBinding(Self.pages?.controller)?.mode == .forum(Self.topics, true, false) })

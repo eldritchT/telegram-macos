@@ -17,6 +17,7 @@ import TelegramEngineBackend
 import TelegramTheme
 import TelegramUtils
 import PlatformServices
+import StoryViewerPolicy
 
 extension StoryPreviewMedia {
     func item(account: Account) -> LoomMediaImages.Item {
@@ -43,8 +44,8 @@ final class StoryViewerImages: LoomAppDataHost, LoomScreenLibrary {
     private var opening: String?
     private var rows: [String: EngineStoryViewListContext.Item] = [:]
     private var previewKeys: Set<String> = []
-    private let peerId: PeerId, story: EngineStoryItem, isChannel: Bool, list: EngineStoryViewListContext, lookup = MetaDisposable()
-    private var active: EngineStoryViewListContext?, lastPage: EngineStoryViewListContext.State?
+    private let peerId: PeerId, story: EngineStoryItem, isChannel: Bool, lookup = MetaDisposable()
+    private var lists: StoryViewerLists<EngineStoryViewListContext>, active: EngineStoryViewListContext?, lastPage: EngineStoryViewListContext.State?
     private var peers = Set<PeerId>(), refreshed = Set<PeerId>()
 
     init(context: any AccountContextProtocol, list: EngineStoryViewListContext, peerId: PeerId, isChannel: Bool, story: EngineStoryItem, presentation: TelegramPresentationTheme, analyticsContext: AnalyticsContext) {
@@ -52,7 +53,7 @@ final class StoryViewerImages: LoomAppDataHost, LoomScreenLibrary {
         analytics = Analytics.shared.captureContext(engine: context.engine, peerId: peerId, inherited: analyticsContext)
         thumbnails = LoomMediaImages(fallback: (context as? LoomUIContextProviding)?.loomImages)
         avatars = LoomPeerAvatars.make(account: context.account, fallback: thumbnails) { size in .avatar(size.width < 36 ? 10 : 12) }
-        (self.peerId, self.story, self.isChannel, self.list) = (peerId, story, isChannel, list)
+        (self.peerId, self.story, self.isChannel, lists) = (peerId, story, isChannel, .init(list))
     }
 
     func bind(_ screen: inout LoomScreenConfiguration) {
@@ -115,19 +116,20 @@ final class StoryViewerImages: LoomAppDataHost, LoomScreenLibrary {
         }
         let engine = context.engine, usual: EngineStoryViewListContext.SortMode = isChannel ? .repostsFirst : .reactionsFirst
         let sort = ["recent": .recentFirst, "reposts": .repostsFirst, "reactions": .reactionsFirst][order] ?? usual, active: EngineStoryViewListContext
-        if filter != "contacts" && sort == usual && query.isEmpty { active = list } else {
+        if filter != "contacts" && sort == usual && query.isEmpty { active = lists.everyone } else {
             let views = story.views ?? .init(seenCount: 0, reactedCount: 0, forwardCount: 0, seenPeers: [], reactions: [], hasList: false)
-            active = engine.messages.storyViewList(peerId: peerId, id: story.id, views: views, listMode: filter == "contacts" ? .contacts : .everyone, sortMode: sort,
-                                                   searchQuery: query.isEmpty ? nil : query, parentSource: query.isEmpty ? list : (self.active ?? list))
+            active = lists.open(contacts: filter == "contacts", searching: !query.isEmpty) {
+                engine.messages.storyViewList(peerId: peerId, id: story.id, views: views, listMode: filter == "contacts" ? .contacts : .everyone, sortMode: sort, searchQuery: query.isEmpty ? nil : query, parentSource: $0)
+            }
         }
         self.active = active
         let previous = lastPage
         let pages = active.state |> deliverOnMainQueue |> map { [weak self] state -> (EngineStoryViewListContext.State, Bool)? in
             guard let self else { return nil }
             if state.loadMoreToken != nil { self.active?.loadMore() }
-            let pending = state.items.isEmpty && state.loadMoreToken != nil
+            let pending = state.items.isEmpty && (state.loadMoreToken != nil || state.totalCount > 0)
             if !pending || state.totalCount == 0 { lastPage = state; return (state, pending) }
-            return previous.map { ($0, true) }
+            return (previous ?? state, true)
         }
         return (combineLatest(queue: .mainQueue(), pages, HiddenChatsContext.context(for: context.account).visibility) |> mapToSignal { [postbox = context.account.postbox] page, visibility -> Signal<Value, NoError> in
             guard let (state, pending) = page else { return .single(.null) }
@@ -149,16 +151,16 @@ final class StoryViewerImages: LoomAppDataHost, LoomScreenLibrary {
             guard let id = Int64(peer).map(PeerId.init), peers.contains(id) else { return }
             lookup.set((context.account.postbox.peerView(id: id) |> take(1) |> deliverOnMainQueue).start(next: { [weak self] view in
                 guard let self, peers.contains(id), let peer = view.peers[id], let cached = view.cachedData as? CachedUserData else { return }
-                let blocked = context.blockedPeersContext, stories = (context as? any LoomAppDataAccountProviding)?.storiesBlockedPeersContext
+                let stories = (context as? any LoomAppDataAccountProviding)?.storiesBlockedPeersContext, window = call.window(in: context), request: Signal<Bool, NoError>
                 switch action {
-                case "show" where cached.flags.contains(.isBlockedFromStories): _ = stories?.remove(peerId: id).start()
-                case "hide" where !cached.flags.contains(.isBlockedFromStories): _ = stories?.add(peerId: id).start()
-                case "delete" where view.peerIsContact: _ = context.engine.contacts.deleteContactPeerInteractively(peerId: id).start()
-                case "unblock" where !view.peerIsContact && cached.isBlocked: _ = blocked.remove(peerId: id).start()
-                case "block" where !view.peerIsContact && !cached.isBlocked: _ = blocked.add(peerId: id).start()
+                case "show" where cached.flags.contains(.isBlockedFromStories): request = context.setBlocked(id, false, in: stories, window: window)
+                case "hide" where !cached.flags.contains(.isBlockedFromStories): request = context.setBlocked(id, in: stories, window: window)
+                case "delete" where view.peerIsContact: request = context.engine.contacts.deleteContactPeerInteractively(peerId: id) |> map { _ -> Bool in } |> then(.single(true))
+                case "unblock" where !view.peerIsContact && cached.isBlocked: request = context.setBlocked(id, false, window: window)
+                case "block" where !view.peerIsContact && !cached.isBlocked: request = context.setBlocked(id, window: window)
                 default: return
                 }
-                call.send("viewerUpdated", [.string(action), .string(peer.compactDisplayTitle)])
+                _ = pendingToast(request |> deliverOnMainQueue, for: window).start(next: { if $0 { call.send("viewerUpdated", [.string(action), .string(peer.compactDisplayTitle)]) } })
             }))
         default: break
         }

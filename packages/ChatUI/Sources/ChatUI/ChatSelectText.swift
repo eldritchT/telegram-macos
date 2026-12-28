@@ -13,6 +13,7 @@ import InputView
 import TelegramTheme
 import TelegramUtils
 import InputDataUI
+import InAppSettings
 
 struct SelectContainer {
     let value: ChatTextValue
@@ -77,31 +78,21 @@ final class SelectManager {
     }
 
     fileprivate func currentRanges() -> [AnyHashable: [RangeEntry]] {
-        return ranges.with { ranges in
-            var result: [AnyHashable: [RangeEntry]] = [:]
-            for entry in ranges {
-                result[entry.stableId, default: []].append(entry)
-            }
-            for (stableId, entries) in result {
-                result[stableId] = entries.sorted(by: { $0.container.index < $1.container.index })
-            }
-            return result
-        }
+        ranges.with { Dictionary(grouping: $0, by: \.stableId).mapValues { $0.sorted { $0.container.index < $1.container.index } } }
     }
 
     func removeAll() {
         _ = selectionOrder.swap([:])
-        _ = ranges.modify { ranges in
-            for entry in ranges {
-                entry.clearHighlight()
-            }
-            return []
-        }
+        _ = ranges.modify { $0.forEach { $0.clearHighlight() }; return [] }
         NotificationCenter.default.post(name: ChatLoomDrawnRowNative.selectionDidChange, object: self)
     }
 
     var isEmpty:Bool {
         return ranges.with { $0.isEmpty }
+    }
+
+    func marksText(in history: ChatLoomHistoryModel) -> Bool {
+        ranges.with { $0.contains { $0.container.range.length > 0 && history.item(stableId: $0.stableId) != nil } }
     }
 
     var coversSeveralTexts: Bool {
@@ -189,25 +180,23 @@ final class SelectManager {
         
         guard let (selectedText, copy) = renderSelectedText(copying: true) else { return }
         if !selectedText.isEmpty {
-            if copy?.write() != true {
+            if !FastSettings.enableRTF || copy?.write() != true {
                 Platform.current.pasteboard.copy(selectedText)
             }
-        } else if let chatInteraction {
-            if let selectionState = chatInteraction.presentation.selectionState {
-                let cachedData = chatInteraction.presentation.cachedData
-                let window = chatInteraction.interactionContext.window
-                let ids = selectionState.selectedIds.sorted(by: <)
-                let requests = ids.map(TelegramEngine.EngineData.Item.Messages.Message.init(id:))
-                _ = (chatInteraction.interactionContext.engine.data.get(EngineDataList(requests)) |> deliverOnMainQueue).start(next: { found in
-                    let messages = found.compactMap { $0?._asMessage() }
-                    let allowed = Self.messagesAllowedForCopy(messages, cachedData: cachedData) { blocked in
-                        showProtectedCopyAlert(blocked, for: window)
-                    }
-                    if let text = ChatSelectionCopyLoom.transcript(allowed, for: chatInteraction) {
-                        Platform.current.pasteboard.copy(text)
-                    }
-                })
-            }
+        } else if let chatInteraction, let selectionState = chatInteraction.presentation.selectionState {
+            let cachedData = chatInteraction.presentation.cachedData
+            let window = chatInteraction.interactionContext.window
+            let ids = selectionState.selectedIds.sorted(by: <)
+            let requests = ids.map(TelegramEngine.EngineData.Item.Messages.Message.init(id:))
+            _ = (chatInteraction.interactionContext.engine.data.get(EngineDataList(requests)) |> deliverOnMainQueue).start(next: { found in
+                let messages = found.compactMap { $0?._asMessage() }
+                let allowed = Self.messagesAllowedForCopy(messages, cachedData: cachedData) { blocked in
+                    showProtectedCopyAlert(blocked, for: window)
+                }
+                if let text = ChatSelectionCopyLoom.transcript(allowed, for: chatInteraction) {
+                    Platform.current.pasteboard.copy(text)
+                }
+            })
         }
         
     }
@@ -222,9 +211,8 @@ final class SelectManager {
     func extendCharacterSelection(forward: Bool) -> Bool {
         var moved = false
         _ = ranges.modify { ranges in
-            guard let entry = forward ? ranges.last : ranges.first else { return ranges }
+            guard let entry = forward ? ranges.last : ranges.first, let selection = entry.selection else { return ranges }
             let container = entry.container
-            guard let selection = entry.selection else { return ranges }
             guard let range = ChatPlainLabel.characterRange(container.range, textLength: container.value.length, cursor: selection.selectedRange.anchor, forward: forward, stopsAtEnd: true) else { return ranges }
             selection.selectedRange.range = range
             entry.container = SelectContainer(value: container.value, range: range, index: container.index, header: container.header, copyHeader: container.copyHeader)

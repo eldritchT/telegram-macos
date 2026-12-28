@@ -665,16 +665,20 @@ component AccountActions(showExtras) {
         SectionRow(id: "wallet", title: l10n("Account.ViewController.Money"), image: "money", value: walletAmount(data.walletBalance, data.decimalSeparator ?? ".", data.groupingSeparator ?? ","), after: true, selectable: false)
     }
     Gap(height: 10)
-    if data.bots != nil {
-        for b in shownBots() key b.id {
-            SectionRow(id: b.id, title: b.title, image: botIcon(b), active: botIcon(b), isNew: b.notActivated || b.disclaimer, iconSize: 24, selectable: false, isBot: true)
-        }
-    }
+    BotRows()
     if data.proxy != nil && (data.proxy.servers ?? 0) > 0 {
         Gap(height: 10, joined: data.bots == nil || count(shownBots()) == 0)
         SectionRow(id: "proxy", title: l10n("AccountSettings.Proxy"), image: "settingsProxy", active: "settingsProxyActive", value: proxyText(data.proxy))
     }
     Gap(height: 10, joined: (data.bots == nil || count(shownBots()) == 0) && !(data.proxy != nil && (data.proxy.servers ?? 0) > 0))
+}
+
+component BotRows() {
+    if data.bots != nil {
+        for b in shownBots() key b.id {
+            SectionRow(id: b.id, title: b.title, image: botIcon(b), active: botIcon(b), isNew: b.notActivated || b.disclaimer, iconSize: 24, selectable: false, isBot: true)
+        }
+    }
 }
 
 component SettingsSections(showExtras, preferencesFirst) {
@@ -713,6 +717,7 @@ component SettingsSections(showExtras, preferencesFirst) {
         SectionRow(id: "calls", title: l10n("AccountSettings.SpeakersAndCamera"), image: "calls")
         SectionRow(id: "power", title: l10n("AccountSettings.BatteryAndAnimations"), image: "power")
         LanguagePreference()
+        if !expandedPreferences { BotRows() }
         Gap(height: 20)
         InterfaceScaleRows(chosen: chosenScale, manual: manualScale, preview: previewScale, avatar: data.header.avatar ?? "")
     } else if data.skin.order == nil {
@@ -843,19 +848,21 @@ component RecentBar() {
 }
 
 component ResultRow(id, title, desc, thumb, same) {
-    ZStack(alignment: .topLeading) {
-        VStack(spacing: 0, alignment: .leading) {
-            Label(text: title, role: .row).lineLimit(1).padding(leading: same ? 28 : (thumb != "" ? 38 : 5), top: 10, bottom: 1, trailing: same ? 12 : (thumb != "" ? 46 : 35))
-            if desc != "" {
-                Label(text: desc, role: .secondary).lineLimit(4).padding(leading: same ? 28 : (thumb != "" ? 38 : 5), top: 6, bottom: 5, trailing: same ? 12 : (thumb != "" ? 46 : 35))
-            } else {
-                Spacer().frame(height: 11)
-            }
-            Separator().padding(leading: same ? 28 : (thumb != "" ? 38 : 5))
-        }.fillWidth()
-        if thumb != "" && !same { Icon(name: thumb).padding(leading: 5, top: desc != "" ? 11 : 8).id("\(id)-icon") }
-        if opening == id { HStack(spacing: 0) { Spacer(); RowSpinner() }.padding(top: 11, trailing: 10).fillWidth() }
-    }.padding(leading: same ? 14 : 2.5, trailing: same ? 14 : 2.5).fillWidth().pressOpacity(1).onTap { emit("searchOpen", id) }.background(marked == id ? "accent@0.12" : "#00000000").accessibility(title, help: desc).busy(opening == id).id(id)
+    Surface(role: marked == id ? "selection" : "plain") {
+        ZStack(alignment: .topLeading) {
+            VStack(spacing: 0, alignment: .leading) {
+                Label(text: title, role: .row).lineLimit(1).padding(leading: same ? 28 : (thumb != "" ? 38 : 5), top: 10, bottom: 1, trailing: same ? 12 : (thumb != "" ? 46 : 35))
+                if desc != "" {
+                    Label(text: desc, role: .secondary).lineLimit(4).padding(leading: same ? 28 : (thumb != "" ? 38 : 5), top: 6, bottom: 5, trailing: same ? 12 : (thumb != "" ? 46 : 35))
+                } else {
+                    Spacer().frame(height: 11)
+                }
+                Separator().padding(leading: same ? 28 : (thumb != "" ? 38 : 5))
+            }.fillWidth()
+            if thumb != "" && !same { Icon(name: thumb).padding(leading: 5, top: desc != "" ? 11 : 8).id("\(id)-icon") }
+            if opening == id { HStack(spacing: 0) { Spacer(); RowSpinner() }.padding(top: 11, trailing: 10).fillWidth() }
+        }.padding(leading: same ? 14 : 2.5, trailing: same ? 14 : 2.5).fillWidth().pressOpacity(1).onTap { emit("searchOpen", id) }.accessibility(title, help: desc).busy(opening == id).id(id)
+    }
 }
 
 component SearchDirectory() {

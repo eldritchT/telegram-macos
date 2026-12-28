@@ -6,6 +6,7 @@ meta titleState = "heading"
 meta navigationTitleState = "heading"
 meta barButtons = "bar"
 
+import searchField from "telegram:searchfield"
 import navigate
 import peers
 import time
@@ -21,16 +22,21 @@ state now = 0 from time.now(60000)
 state heading = ""
 state editing = false
 state query = ""
+state mark = nil
 state adding = ""
 state removing = []
 state bar = moderationBarState(false, false, false)
+state contactRowsCache = []
+state otherRowsCache = []
 
 func byInvite(rows) = sortByInvite(rows)
-func contactRows() = byInvite(data.contacts ?? [])
-func otherRows() {
+func buildContactRows() = byInvite(data.contacts ?? [])
+func buildOtherRows() {
     let contacts = groupBy(data.contacts ?? [], c => c.id ?? "nil")
     return byInvite(filter(data.recent ?? [], r => contacts[r.id ?? "nil"] == nil))
 }
+func contactRows() = contactRowsCache
+func otherRows() = otherRowsCache
 func sectionRows(section) = section == "contacts" ? contactRows() : otherRows()
 func memberStatus(r) = dates.userPresence(r.presence, now, data.timeDifference ?? 0) ?? (r.isBot ? l10n("Presence.bot") : "")
 func barState() = moderationBarState(editing, false, false)
@@ -43,7 +49,11 @@ func menuItems(r) = (canEditTag(r) ? [["title": l10n("Channel.Member.EditTag"), 
     + (isRemovable(r) ? [["separator": true], ["title": l10n("Confirm.Delete"), "id": ["peer": r.id, "action": "remove"], "destructive": true, "icon": "menu_delete"]] : [])
 
 on change(name) {
-    if name == "data" { heading = l10n(data.isChannel ? "PeerInfo.Subscribers" : "PeerInfo.Members") }
+    if name == "data" {
+        heading = l10n(data.isChannel ? "PeerInfo.Subscribers" : "PeerInfo.Members")
+        contactRowsCache = buildContactRows()
+        otherRowsCache = buildOtherRows()
+    }
 }
 
 on barButton(id) {
@@ -55,10 +65,21 @@ on barButton(id) {
     }
 }
 
-on key(name) {
+on key(name, modifiers, repeated) {
     if profileMediaList == 1 && name == "search" { ui.focus("directorySearch") }
     else if profileMediaList == 1 && name == "escape" && query != "" { query = "" }
-    else if name == "search" { try { await ui.request(["search"]) } catch _ {} } else { ui.pass() }
+    else if name == "search" { try { await ui.request(["search"]) } catch _ {} }
+    else {
+        let hit = searchField.pressResult(name, modifiers, repeated, profileMediaList == 1 ? map(filter(directoryRows(query), r => !isRemoving(r)), "id") : [], mark, query)
+        if hit == nil {
+            ui.pass()
+        } else if hit.open != nil {
+            navigate.peer(hit.open)
+        } else if hit.mark != nil {
+            mark = hit.mark
+            ui.revealMinimal(mark.id, hit.edge)
+        }
+    }
 }
 
 on loadMore(id) { peers.moreChannelMembers(peerId) }
@@ -93,7 +114,9 @@ on remove(id) {
     let r = row(id)
     if r != nil && isRemovable(r) && !isRemoving(r) {
         removing = removing + [id]
-        try { await peers.setBanned(peerId, id, true) } catch _ {}
+        try { await peers.setBanned(peerId, id, true) } catch err {
+            if err != "cancelled" { ui.info(l10n("UnknownError")) }
+        }
         removing = filter(removing, x => x != id)
     }
 }
@@ -171,8 +194,7 @@ if profileMediaList == 1 {
             SwitchRow(title: l10n("ChannelMembers.Group.HideMembers"), on: data.membersHidden, id: "hideMembers")
             Footer(text: l10n("ChannelMembers.Group.HideMembers.Info"))
         }
-        let everyone = contactRows() + otherRows()
-        let directory = names.matching(everyone, "title", query)
+        let directory = directoryRows(query)
         if !data.ready {
             LoadingRow()
         } else if count(directory) == 0 {
@@ -181,9 +203,11 @@ if profileMediaList == 1 {
             LazyRows(items: directory, height: memberHeight, token: query == "" ? count(data.recent) : query) {
                 slot row(r, i) {
                     let label = memberLabel(r)
-                    PeerRow(id: r.id, avatar: "peer:" + r.id, title: r.title, status: memberStatus(r), tag: label.tag, tagColor: label.color, value: label.value, height: memberHeight, photo: pickerRowPhoto, inset: pickerRowInset, enabled: !isRemoving(r), pending: isRemoving(r), button: isRemovable(r) ? l10n("VoiceOver.Common.Remove") : "")
-                        .onTap { if !isRemoving(r) { navigate.peer(r.id) } }
-                        .onMenu { if !isRemoving(r) { ui.menu("picked", menuItems(r)) } }
+                    Surface(role: searchField.marksResult(mark, query, r.id) ? "selection" : "plain") {
+                        PeerRow(id: r.id, avatar: "peer:" + r.id, title: r.title, status: memberStatus(r), tag: label.tag, tagColor: label.color, value: label.value, height: memberHeight, photo: pickerRowPhoto, inset: pickerRowInset, enabled: !isRemoving(r), pending: isRemoving(r), button: isRemovable(r) ? l10n("VoiceOver.Common.Remove") : "")
+                            .onTap { if !isRemoving(r) { navigate.peer(r.id) } }
+                            .onMenu { if !isRemoving(r) { ui.menu("picked", menuItems(r)) } }
+                    }
                 }
             }
         }

@@ -97,6 +97,17 @@ class MeasureTests(unittest.TestCase):
         self.assertEqual(command[command.index("-derivedDataPath") + 1], os.path.abspath("dd"))
         self.assertNotIn("-workspace", command)
 
+    @patch.object(measure.subprocess, "call", return_value=0)
+    def test_only_mac_package_builds_drop_the_tool_call_id(self, call):
+        settings = {"LOOM_PORTABLE": "1", "SWIFT_DETERMINISTIC_HASHING": "0"}
+        parent = dict(settings, CODEX_TOOL_CALL_ID="synthetic")
+        with patch.dict(os.environ, parent, clear=True):
+            for mac, package in ((True, "LoomWidgets"), (True, None), (False, None)):
+                with self.subTest(mac=mac, package=package), patch.object(measure, "MAC", mac):
+                    measure.build("dd", io.StringIO(), [], package)
+                    self.assertEqual(call.call_args.kwargs.get("env"), settings if package else None)
+                    self.assertEqual(dict(os.environ), parent)
+
     @patch.object(measure, "MAC", True)
     def test_timing_summary_does_not_add_a_link(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -105,6 +116,34 @@ class MeasureTests(unittest.TestCase):
                 f.write("Ld /tmp/LoomCore.o normal (in target 'LoomCore')\n")
                 f.write("Build Timing Summary\nLd (1 task) | 0.027 seconds\n")
             self.assertEqual(measure.count(log)["relinked"], ["LoomCore.o"])
+
+    def test_timing_summary_mention_does_not_truncate_link_steps(self):
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                log = newline.join((
+                    "note: Build Timing Summary log follows",
+                    "Ld /tmp/B normal (in target 'B')",
+                    "  Build Timing Summary  ",
+                    "Ld (1 task) | 0.123 seconds",
+                ))
+                counted = measure.count_xcode(log)
+                self.assertEqual(counted["targets_relinked"], 1)
+                self.assertEqual(counted["relinked"], ["B"])
+                self.assertEqual(counted["timing"], {"Ld": [1, 0.123]})
+        no_summary = "note: Build Timing Summary log follows\nLd /tmp/C normal (in target 'C')\n"
+        self.assertEqual(measure.count_xcode(no_summary)["relinked"], ["C"])
+
+    def test_swiftpm_counts_source_names_with_spaces(self):
+        log = (
+            "[1/4] Compiling ChatUI Chat Row.swift\n"
+            "[2/4] Compiling ChatUI Chat Row.swift\n"
+            "[3/4] Compiling ChatUI Plain.swift\n"
+            "[4/4] Emitting module ChatUI\n"
+        )
+        counted = measure.count_swiftpm(log)
+        self.assertEqual(counted["swift_files"], 2)
+        self.assertEqual(counted["modules_rebuilt"], 1)
+        self.assertEqual(counted["compiled_per_target"], {"ChatUI": 2})
 
     def test_xcode_paths_with_spaces(self):
         log = r"""SwiftCompile normal arm64 Compiling\ One.swift /My\ App/One.swift (in target 'ChatUI')
@@ -338,6 +377,30 @@ print(Path(sys.argv[sys.argv.index(flag) + 1]).resolve())
         self.assertEqual(old_log.read_bytes(), b"existing raw log\n")
         self.assertEqual(numbered.read_bytes(), b"another saved log\n")
         self.assert_history(["noop edit 1"], ["New"])
+
+    def test_another_measurement_cannot_edit_during_either_build(self):
+        probe = self.root / "Probe.swift"
+        original = b"func probe() {\n}\n"
+        probe.write_bytes(original)
+        driver = self.root / "packages/TelegramHost/build.py"
+        driver.write_text("""import os
+import subprocess
+import sys
+
+if os.environ["MEASURE_TEST_TARGET"] == "outer":
+    command = [sys.executable, "-B", "tools/build-speed/measure.py", "body", "--site", "Probe.swift", "func probe() {",
+               "--dd", "other", "--engine", "other", "--out", "other"]
+    result = subprocess.run(command, env=dict(os.environ, MEASURE_TEST_TARGET="inner"),
+                            capture_output=True, text=True, timeout=10)
+    print(result.returncode, result.stderr)
+""")
+        self.measure_cli("outer", "body", "--site", "Probe.swift", "func probe() {")
+        self.assertEqual(len(self.rows()), 2)
+        for row in self.rows():
+            self.assertIn("1 Cannot lock this checkout", Path(row["log"]).read_text())
+        self.assertFalse((self.root / "other").exists())
+        self.assertEqual(probe.read_bytes(), original)
+        self.measure_cli("inner", "noop")
 
     def test_edit_and_undo_logs_are_retained_when_repeated(self):
         probe = self.root / "Probe.swift"

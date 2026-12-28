@@ -233,7 +233,7 @@ final class SkinIconsTests: XCTestCase {
             settingsShortcuts settingsSpark settingsStar settingsStickers settingsStorage settingsStories td_admin_administrators td_admin_bot_commands td_admin_chats td_admin_community td_admin_community_remove td_admin_customize
             td_admin_factcheck td_admin_group_log td_admin_group_reactions td_admin_links_profile td_admin_permissions td_admin_removed_users td_admin_topics td_admin_welcome_message td_audio_panel_close td_audio_player_backward
             td_audio_player_forward td_audio_player_mini_full td_audio_player_mini_half td_audio_player_mini_off td_audio_player_order td_audio_player_pause td_audio_player_play td_audio_player_repeat td_audio_player_repeat_single
-            td_audio_player_shuffle td_audio_player_speed td_audio_playlist_pause td_audio_playlist_play td_channel_add td_channel_dropdown td_composer_box_button_close td_composer_input_attach td_composer_input_bot_keyboard
+            td_audio_player_shuffle td_audio_player_speed td_audio_playlist_pause td_audio_playlist_play td_channel_add td_channel_dropdown td_chat_search_calendar td_chat_search_down td_chat_search_from td_composer_box_button_close td_composer_input_attach td_composer_input_bot_keyboard
             td_composer_input_bot_keyboard_hide td_composer_input_edit td_composer_input_forward td_composer_input_gift td_composer_input_link_settings td_composer_input_reply_quote td_composer_input_reply_settings
             td_composer_input_scheduled td_composer_input_silent td_composer_input_silent_on td_composer_input_smile_face td_composer_input_video td_composer_input_voice td_contacts_alphabet td_contacts_online td_device_desktop_mac td_device_desktop_win td_device_linux
             td_device_linux_ubuntu td_device_other td_device_other_large td_device_phone_android td_device_phone_ios td_device_tablet_ios td_device_web_chrome td_device_web_edge td_device_web_firefox td_device_web_other
@@ -249,8 +249,8 @@ final class SkinIconsTests: XCTestCase {
             td_profile_row_channel td_profile_row_common_groups td_profile_row_create_poll td_profile_row_delete td_profile_row_edit td_profile_row_gift_premium td_profile_row_media_audio td_profile_row_media_file td_profile_row_media_gif
             td_profile_row_media_link td_profile_row_media_photo td_profile_row_media_saved td_profile_row_media_stories td_profile_row_media_video td_profile_row_media_voice td_profile_row_share td_profile_row_stories_archive
             td_profile_unmute td_profile_video td_rights_lock td_row_2sv td_row_add_account td_row_audio td_row_block td_row_blur td_row_channel td_row_chat td_row_clear_cache td_row_email td_row_file td_row_gif td_row_groups td_row_network
-            td_row_passkey td_row_photo td_row_profile td_row_reactions td_row_sparkle td_row_ttl td_row_video td_sidebar_edit td_sidebar_menu td_top_bar_call td_top_bar_group_call td_top_bar_news_collapse td_top_bar_news_expand
-            td_top_bar_profile td_top_bar_search viewer_fast_save viewer_more viewer_rotate viewer_share viewer_zoom_in viewer_zoom_out
+            td_row_passkey td_row_photo td_row_profile td_row_reactions td_row_sparkle td_row_ttl td_row_video td_sidebar_edit td_sidebar_menu td_slider_knob td_top_bar_call td_top_bar_group_call td_top_bar_news_collapse td_top_bar_news_expand
+            td_top_bar_profile td_top_bar_search viewer_close viewer_close_shadow viewer_fast_save viewer_more viewer_rotate viewer_share viewer_zoom_in viewer_zoom_out
             """.split(whereSeparator: \.isWhitespace).map(String.init).sorted())
         let icons = try set(sources)
         for name in sources.keys { XCTAssertNotNil(icons.image(named: name), name) }

@@ -31,7 +31,7 @@ Speech becomes text on the computer itself: a voice message, a recording before 
 
 It connects through the SOCKS5 or HTTP proxy of the system, unless the user chose a proxy (`SystemProxyFollower` in `PlatformServices`). "Use system proxy settings" on the page of the proxies turns that off. With "Use for Calls" a call takes the SOCKS5 proxy too; an HTTP proxy can't carry one. It also follows a proxy that is turned on, off or changed while the program runs.
 
-Each start on Linux makes the program the one that opens `tg:` links of the desktop (`DesktopLinkHandler.registerUnlessTaken`): it writes a desktop file and the default for `x-scheme-handler/tg`, or names the `telegram.desktop` of an installed package. A link scheme that another program has stays with it.
+Each start on Linux without `--sample` makes the program the one that opens `tg:` links of the desktop (`DesktopLinkHandler.registerUnlessTaken`): it writes a desktop file and the default for `x-scheme-handler/tg`, or names the `telegram.desktop` of an installed package. A link scheme that another program has stays with it.
 
 The tray icon (`StartTray`) follows the switch in General Settings. A click on it brings the window back, and its menu has the accounts, show or hide, and quit. Choosing an account there, even the one that is open already, brings the window back too. The menu itself is `PlatformStatusMenu`, the same as on the Mac. Its picture is `Logo_64.png` next to the program, `build.py` links it there. While the icon is there, the close button and Ctrl+W hide the window and the program goes on (`program.staysInTray`); without the icon, they end the program. Quit in the menu and Ctrl+Q end it in both cases.
 
@@ -67,7 +67,7 @@ When nothing changed since the last build, `build.py` says so, prints where the 
 
 A PDF file shows its first page on Linux. On Windows only its text is read, and outside the Mac a GIF can't be sent as a film: nothing there writes one.
 
-On Linux, install Tesseract 5 and language data to read text in photos. For English on Debian or Ubuntu, install `tesseract-ocr` and `tesseract-ocr-eng`. Without them the helper can still read QR codes. The Windows package has no such helper yet.
+On Linux, install Tesseract 5 and language data to read text in photos. For English on Debian or Ubuntu, install `tesseract-ocr` and `tesseract-ocr-eng`. Without them the helper can still read QR codes. On Windows the text recognition of the system reads the text, in the languages that are added in the settings of Windows.
 
 | Option | Effect |
 |---|---|
@@ -108,7 +108,7 @@ sudo dnf install -y ca-certificates curl git python3 clang18 lld18 llvm18 cmake 
     fontconfig-devel freetype-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel webkit2gtk4.1-devel
 ```
 
-Then Swift 6.2 or newer from [swift.org](https://swift.org/install) and Rust from [rustup.rs](https://rustup.rs). The submodules are listed with SSH addresses; the setting on the command line takes them over HTTPS, without a key:
+Then Swift 6.2 or newer from [swift.org](https://swift.org/install) and Rust from [rustup.rs](https://rustup.rs). The Linux and Windows packages are built with Swift 6.4.4, the version of the CI and of `ubuntu-22.04.Dockerfile`. The submodules are listed with SSH addresses; the setting on the command line takes them over HTTPS, without a key:
 
 ```sh
 git clone --branch loom https://github.com/TelegramMessenger/telegram-macos.git
@@ -131,9 +131,11 @@ python3 -B tools/package-app/package.py --tree packages/TelegramHost Telegram-li
 
 This makes the folder `Telegram-linux-x86_64` and `Telegram-linux-x86_64.tar.gz` beside it: the program with the helpers that `build.py` builds, the strings of every language (the English ones as a binary property list, which the app reads without parsing it at the start), the animations, the data and the libraries, all as real files. Unpack it anywhere and start `Telegram`; the machine needs a glibc and a libstdc++ at least as new as those of the build machine, a Vulkan driver and fonts. `./add-to-menu` puts it into the menu of the desktop, for the place where the folder lies. When the folder was moved, the next start corrects the entry. `./uninstall` takes the program and its menu entry away; the accounts stay, as after deleting the folder of Telegram Desktop or the Mac app, and go too with `--remove-data`. [`package.py`](../../tools/package-app/README.md) stages the engine in `.build/engine`, or in the folder that `TELEGRAM_ENGINE` names, and runs `build.py`. `package.json` here names what else goes in.
 
+Embedded pages need the system's WebKitGTK 4.1 and the other runtime dependencies of the packaged `loom-webkit` helper; see the [Linux runtime requirements](../../tools/package-app/README.md) for versions and package names. Telegram starts without these dependencies, but embedded pages cannot open.
+
 ### For older systems
 
-A package built on Ubuntu 24.04 needs glibc 2.39, which Debian 12 and Ubuntu 22.04 don't have. Build the package that you give to others on Ubuntu 22.04, with the image of [ubuntu-22.04.Dockerfile](../../tools/package-app/ubuntu-22.04.Dockerfile). It has Swift for Ubuntu 22.04, clang 18 from apt.llvm.org, newer CMake and Meson than the system's, and Rust. The package needs glibc 2.35 and `GLIBCXX_3.4.30`, which Ubuntu 22.04 and Debian 12 have.
+A package built on Ubuntu 24.04 needs glibc 2.39, which Debian 12 and Ubuntu 22.04 don't have. Build the package that you give to others on Ubuntu 22.04, with the image of [ubuntu-22.04.Dockerfile](../../tools/package-app/ubuntu-22.04.Dockerfile). It has Swift for Ubuntu 22.04, clang 18 from apt.llvm.org, newer CMake and Meson than the system's, and Rust. The package must not require symbol versions newer than `GLIBC_2.35` from glibc or `GLIBCXX_3.4.30` and `CXXABI_1.3.13` from the system libstdc++. Ubuntu 22.04 and Debian 12 provide these versions.
 
 The PipeWire headers in the image come from Ubuntu 24.04: the call library doesn't compile against those of PipeWire 0.3.48 in 22.04. No PipeWire library goes into the package; the calls load the one of the system when they need it, and every function they ask it for is in 0.3.48.
 

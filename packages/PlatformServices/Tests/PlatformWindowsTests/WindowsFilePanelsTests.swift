@@ -28,9 +28,7 @@ final class WindowsFilePanelsTests: XCTestCase {
 
     func testPhotoSelectionCopiesOrderedMediaAndKeepsTheOnesPastTheLimit() throws {
         let files = FileManager.default
-        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try files.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? files.removeItem(at: folder) }
+        let folder = temporaryFolder()
         var sources = ["first.jpg", "second.mov", "a.m4v", "b.MKV", "c.webm", "d.Avi", "e.3GP", "f.HEIF", "g.ico", "h.svg", "i.QT", "j.PsD", "k.JFIF"].map { folder.appendingPathComponent($0) }
         let image = sources[0]
         var expected: [Data?] = []
@@ -183,7 +181,7 @@ final class WindowsFilePanelsTests: XCTestCase {
     }
 }
 
-private func describe<Value>(_ result: PlatformPanelResult<Value>, _ value: (Value) -> String) -> String {
+func describe<Value>(_ result: PlatformPanelResult<Value>, _ value: (Value) -> String = { _ in "chosen" }) -> String {
     switch result {
     case let .chosen(chosen): return value(chosen)
     case .cancelled: return "cancelled"

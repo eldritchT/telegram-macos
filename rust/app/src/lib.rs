@@ -15,6 +15,7 @@ mod encodings;
 mod export_archive;
 mod export_text;
 mod folder_badges;
+mod formulas;
 mod frame_pixels;
 mod gift_pattern;
 mod html_preview;
@@ -30,6 +31,7 @@ mod open_type;
 mod pdf;
 mod photo_editing;
 mod picture;
+mod picture_color;
 mod plain_pictures;
 mod qr;
 mod sound;
@@ -73,6 +75,7 @@ mod menu_icons;
 mod model_wireframe;
 mod news_avatars;
 mod news_changes;
+mod news_reader_plan;
 mod message_preview;
 mod notification_store;
 mod png_pixels;
@@ -86,8 +89,11 @@ mod text_runs;
 mod tiff;
 mod video_thumbnail;
 mod video_trim;
+mod h264_units;
 mod heif_canvas;
 mod language_model;
+
+mod update_feed;
 
 pub use loom_bridge;
 
@@ -316,4 +322,7 @@ loom_bridge::border! {
     answer telegram_images_heif_canvas_open = heif_canvas::open;
     answer telegram_images_heif_canvas_draw = heif_canvas::draw;
     answer telegram_images_heif_canvas_pixels = heif_canvas::pixels;
+    answer telegram_sticker_key_paths = sticker::key_paths;
+    answer telegram_formula_font = formulas::font;
+    answer telegram_formula_draw = formulas::draw;
 }

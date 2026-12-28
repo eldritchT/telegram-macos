@@ -182,7 +182,7 @@ class ChatCompactMediaItem: ChatCompactBubbleItem, ChatCompactMediaHostedRow, Ch
         self.visibilityTitle = visibilityTitle
         let delivery = ChatCompactChrome.Delivery.state(messages, updating: entry.additionalData.updatingMedia != nil)
         var list = bubbled ? nil : ChatCompactChrome.List(parent, itemType: type, interaction: interaction, presentation: presentation,
-                                                         incoming: incoming, read: read, storyAvatar: entry.additionalData.authorStoryStats != nil, delivery: delivery,
+                                                         entry: entry, incoming: incoming, read: read, delivery: delivery,
                                                          group: messages)
         guard bubbled || list?.attach(parent, entry: first, interaction: interaction, presentation: presentation) == true else { return nil }
         listChrome = list
@@ -203,7 +203,7 @@ class ChatCompactMediaItem: ChatCompactBubbleItem, ChatCompactMediaHostedRow, Ch
             layout.botShare = layout.channel == nil && !layout.forwardShare && ChatCompactChrome.mediaShares(parent, interaction: interaction, isIncoming: incoming, single: messages.count == 1)
             layout.monoforumInset = ChatCompactRowGeometry.monoforumLeadingInset(vertical: entry.additionalData.monoforumState == .vertical, isIncoming: incoming, isList: false)
             layout.markup = self.markupSource
-            layout.marks = .init(messages, channel: layout.channel, interaction: interaction, look: look, overlay: overlay)
+            layout.marks = .init(messages, entry: entry, channel: layout.channel, interaction: interaction, look: look, overlay: overlay)
             chrome = layout
         }
         let processing = parent.pendingProcessingAttribute
@@ -225,18 +225,14 @@ class ChatCompactMediaItem: ChatCompactBubbleItem, ChatCompactMediaHostedRow, Ch
         self.captionMessage = captionMessage
         let reply = list != nil ? list?.reply : ChatCompactReply(parent, entry: entry, interaction: interaction, presentation: presentation,
                                      incoming: incoming, bubbled: true, hasBubble: messages.count == 1 || captionMessage != nil)
-        if let list {
-            date = list.date
-        } else {
-            guard let stamp = ChatHostSelectableText(string, width: .greatestFiniteMagnitude, alignment: .leading, mode: .singleLine, alwaysStaticItems: true) else { return nil }
-            date = stamp
-        }
+        guard let date = list?.date ?? ChatHostSelectableText(
+            string, width: .greatestFiniteMagnitude, alignment: .leading, mode: .singleLine, alwaysStaticItems: true
+        ) else { return nil }
+        self.date = date
         let stampMarks = ChatHistoryStatus.receipts(incoming: incoming, sending: delivery.sending, failed: delivery.failed,
-                                                         log: interaction.isLogInteraction, read: self.isRead)
-        let hasState = stampMarks?.sent == true
-        let hasRead = stampMarks?.read == true
-        let stateIcon = bubbled ? (hasState ? look.icon("stateIcon") : nil) : list?.state
-        let readIcon = bubbled ? (hasRead ? look.icon("readIcon") : nil) : list?.read
+                                                    log: interaction.isLogInteraction, read: self.isRead)
+        let stateIcon = bubbled ? (stampMarks?.sent == true ? look.icon("stateIcon") : nil) : list?.state
+        let readIcon = bubbled ? (stampMarks?.read == true ? look.icon("readIcon") : nil) : list?.read
         self.stateIcon = stateIcon
         self.readIcon = readIcon
         let failedSize = delivery.failed ? look.icon("failedIcon")?.backingSize : nil
@@ -619,7 +615,8 @@ class ChatCompactMediaItem: ChatCompactBubbleItem, ChatCompactMediaHostedRow, Ch
     }
 
     static func albumMenuTarget(at point: CGPoint, tileFrames: [CGRect], captionIndex: Int?) -> (index: Int, useGroupIfNeeded: Bool) {
-        if let index = tileFrames.firstIndex(where: { $0.insetBy(dx: -20, dy: 0).contains(point) }) {
+        if let index = tileFrames.firstIndex(where: { $0.contains(point) })
+            ?? tileFrames.firstIndex(where: { $0.insetBy(dx: -20, dy: 0).contains(point) }) {
             return (index, false)
         }
         return (captionIndex ?? 0, true)

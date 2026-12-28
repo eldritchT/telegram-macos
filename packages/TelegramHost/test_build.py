@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from threading import Barrier
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -36,6 +37,17 @@ PACKAGES = {
 MANIFESTS = {"Photos": 'let media = projects + "films/build/x64"; let portable = Context.environment["PORTABLE"]'}
 
 
+def window_fixture(root):
+    window = root / "packages/Loom/Devkit/gpui"
+    manifest = root / "rust/window/Cargo.toml"
+    window.mkdir(parents=True, exist_ok=True)
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    lock = window / "Cargo.lock"
+    if not lock.exists():
+        lock.write_bytes(b"fixture window lock")
+    return {"WINDOW": window, "WINDOW_WITH_APP": manifest}
+
+
 class BuildTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -54,7 +66,7 @@ class BuildTests(unittest.TestCase):
         self.version, self.built, self.ready, self.output = "Swift 6", [], self.root / "bin/helpers", self.root / "bin/app"
         self.output.mkdir(parents=True)
         self.write("grammars.dat", "words")
-        changed = {"ROOT": self.root, "HELPERS": {"Photos": ["PhotoService"], "Films": ["FilmService"]}, "GRAMMARS": self.root / "grammars.dat", "SYSTEM": "Linux", "PROGRAM": str, "run": self.run_command, "build_ffmpeg": lambda jobs: None, "rust_library": lambda *_, **__: True}
+        changed = {"ROOT": self.root, **window_fixture(self.root), "HELPERS": {"Photos": ["PhotoService"], "Films": ["FilmService"]}, "GRAMMARS": self.root / "grammars.dat", "SYSTEM": "Linux", "PROGRAM": str, "run": self.run_command, "build_ffmpeg": lambda jobs: None, "rust_library": lambda *_, **__: True}
         for name, value in changed.items():
             patcher = patch.object(build, name, value)
             patcher.start()
@@ -133,6 +145,8 @@ class BuildTests(unittest.TestCase):
             build.place_helpers(self.output, self.ready)
             programs = [Path(call.args[1]) for call in copy.call_args_list if Path(call.args[1]).suffix == ".exe"]
             self.assertEqual(programs, [film])
+            grammars = [Path(call.args[1]) for call in copy.call_args_list if Path(call.args[1]).name == build.GRAMMARS.name]
+            self.assertEqual(grammars, [])
 
     @unittest.skipIf(sys.platform == "win32", "Unix execute bits")
     def test_restore_execute_permission_on_an_unchanged_helper(self):
@@ -371,14 +385,13 @@ class BuildTests(unittest.TestCase):
             self.assertEqual(self.helpers(), [])
 
     def test_standalone_service_builds_keep_the_engine_but_choose_the_bridge(self):
-        for package in ("DocumentXPC", "TelegramXPC", "LoomApps"):
+        for package in ("CallsMediaIsolation", "DocumentXPC", "LoomApps", "TelegramXPC"):
             with self.subTest(package=package):
                 (self.root / "packages" / package).mkdir()
                 with patch.dict(os.environ, TELEGRAM_ENGINE="engine"), patch.object(build, "run", wraps=self.run_command) as runner:
                     build.build_helper(package, "Probe", self.ready / package, 2)
                     settings = [call.kwargs.get("TELEGRAM_RUST_STANDALONE") for call in runner.call_args_list]
-                    expected = "1" if package != "LoomApps" else None
-                    self.assertEqual(settings, [expected, expected])
+                    self.assertEqual(settings, ["1", "1"])
                     self.assertEqual(os.environ["TELEGRAM_ENGINE"], "engine")
 
     def test_bridge_fingerprint_uses_the_service_build_mode_not_the_inherited_value(self):
@@ -580,6 +593,10 @@ class BuildTests(unittest.TestCase):
                                inputs=lambda *_: "same", native_builds=lambda _: []):
             build.main()
         return self.built
+
+    def test_window_lock_is_copied_inside_the_build_fixture(self):
+        self.build_program()
+        self.assertEqual((self.root / "rust/window/Cargo.lock").read_bytes(), b"fixture window lock")
 
     def check_ready_programs(self):
         record = self.ready.parent / "last-build.json"
@@ -1055,6 +1072,10 @@ class BuildTests(unittest.TestCase):
         self.assertEqual((self.output / "Photos_PhotoCore.resources/asset.txt").read_text(), "one")
 
 
+def write_strings(root, text):
+    (root / "Telegram-Mac/en.lproj/Localizable.strings").write_text(f'"a" = "{text}";', encoding="utf-16")
+
+
 class ResourceStagingTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory(prefix="Telegram resources ")
@@ -1073,12 +1094,13 @@ class ResourceStagingTests(unittest.TestCase):
             file = root / path
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text(text)
+        write_strings(root, text)
         (root / "packages/TelegramHost").mkdir(parents=True)
         return root
 
     def start(self, root, *options, run=lambda *_, **__: None):
         arguments = ["build.py", "--engine", str(self.root / "engine"), "--unchecked", "--scratch", str(self.output.parent), *options]
-        with patch.object(sys, "argv", arguments), patch.multiple(build, ROOT=root, PACKAGE=root / "packages/TelegramHost",
+        with patch.object(sys, "argv", arguments), patch.multiple(build, ROOT=root, PACKAGE=root / "packages/TelegramHost", **window_fixture(root),
                 OFFICIAL_SKINS=root / "skins/OfficialSkins", GRAMMARS=root / "submodules/libprisma/libprisma/grammars.dat",
                 LIBRARY=root / "packages/Loom/target/release", SYSTEM_HEADERS=self.root / "headers", SYSTEM="Linux", PROGRAM=str, run=run, products=lambda *_, **__: self.output,
                 call_engine=lambda *_, **__: root / "calls/lib", rust_library=lambda *_, **__: True,
@@ -1092,7 +1114,7 @@ class ResourceStagingTests(unittest.TestCase):
         self.assertEqual(link.resolve(), root / "Resources/data/PhoneCountries.txt")
         self.assertEqual(link.read_text(), text)
         self.assertFalse(texts.is_symlink())
-        self.assertEqual(plistlib.loads((texts / "Localizable.strings").read_bytes()), text)
+        self.assertEqual(plistlib.loads((texts / "Localizable.strings").read_bytes()), {"a": text})
 
     @unittest.skipIf(sys.platform == "win32", "non-Windows symlink staging")
     def test_reused_scratch_links_the_resources_of_the_current_checkout(self):
@@ -1102,7 +1124,7 @@ class ResourceStagingTests(unittest.TestCase):
         current = self.checkout("second checkout", "updated")
         self.start(current)
         self.check_resources(current, "updated")
-        self.assertEqual((old / "Telegram-Mac/en.lproj/Localizable.strings").read_text(), "original")
+        self.assertEqual((old / "Telegram-Mac/en.lproj/Localizable.strings").read_text(encoding="utf-16"), '"a" = "original";')
         self.assertEqual((old / "Resources/data/PhoneCountries.txt").read_text(), "original")
 
     @unittest.skipIf(sys.platform == "win32", "non-Windows symlink staging")
@@ -1113,7 +1135,7 @@ class ResourceStagingTests(unittest.TestCase):
         link, texts = self.output / "PhoneCountries.txt", self.output / "en.lproj"
         self.assertTrue(link.is_symlink())
         self.assertFalse(link.exists())
-        (current / "Telegram-Mac/en.lproj/Localizable.strings").write_text("updated")
+        write_strings(current, "updated")
         (current / "Resources/data/PhoneCountries.txt").write_text("updated")
         shutil.rmtree(texts)
         texts.symlink_to(old / "Telegram-Mac/en.lproj", target_is_directory=True)
@@ -1174,8 +1196,56 @@ class ResourceStagingTests(unittest.TestCase):
             build.place(current / "Resources/data/PhoneCountries.txt", self.output)
             build.place(current / "Telegram-Mac/en.lproj", self.output)
             self.assertEqual((self.output / "PhoneCountries.txt").read_text(), "source")
-            self.assertEqual((self.output / "en.lproj/Localizable.strings").read_text(), "source")
+            self.assertEqual((self.output / "en.lproj/Localizable.strings").read_text(encoding="utf-16"), '"a" = "source";')
             self.assertEqual(extra.read_text(), "keep")
+
+    def test_windows_official_skins_discard_only_missing_sidecars_of_copied_archives(self):
+        source = self.root / "OfficialSkins"
+        source.mkdir()
+        for name in ("changed", "signed", "retired"):
+            (source / (name + ".tgskin")).write_text("old")
+            (source / (name + ".tgskin.sig")).write_text("old signature")
+        target = self.output / source.name
+        with patch.multiple(build, SYSTEM="Windows", OFFICIAL_SKINS=source):
+            build.place(source, self.output)
+            (source / "changed.tgskin").write_text("new")
+            (source / "changed.tgskin.sig").unlink()
+            (source / "signed.tgskin").write_text("new signed")
+            (source / "signed.tgskin.sig").write_text("new signature")
+            (source / "retired.tgskin").unlink()
+            (source / "retired.tgskin.sig").unlink()
+            (source / "directory.tgskin").write_text("new")
+            (target / "directory.tgskin.sig").mkdir()
+            (target / "directory.tgskin.sig" / "keep").write_text("untouched")
+            (target / "custom.txt").write_text("keep")
+            build.place(source, self.output)
+            self.assertEqual((target / "changed.tgskin").read_text(), "new")
+            self.assertFalse((target / "changed.tgskin.sig").exists())
+            self.assertEqual((target / "signed.tgskin.sig").read_text(), "new signature")
+            self.assertEqual((target / "retired.tgskin.sig").read_text(), "old signature")
+            self.assertEqual((target / "directory.tgskin.sig/keep").read_text(), "untouched")
+            self.assertEqual((target / "custom.txt").read_text(), "keep")
+
+    @unittest.skipIf(sys.platform == "win32", "creating symlinks may require privileges on Windows")
+    def test_windows_official_skin_sidecar_link_is_not_removed(self):
+        source = self.root / "OfficialSkins"
+        source.mkdir()
+        (source / "linked.tgskin").write_text("new")
+        archive = self.root / "outside.tgskin"
+        archive.write_text("external archive")
+        (source / "source-link.tgskin").symlink_to(archive)
+        target = self.output / source.name
+        target.mkdir()
+        outside = self.root / "outside.sig"
+        outside.write_text("untouched")
+        sidecar = target / "linked.tgskin.sig"
+        sidecar.symlink_to(outside)
+        (target / "source-link.tgskin.sig").write_text("keep")
+        with patch.multiple(build, SYSTEM="Windows", OFFICIAL_SKINS=source):
+            build.place(source, self.output)
+        self.assertTrue(sidecar.is_symlink())
+        self.assertEqual(outside.read_text(), "untouched")
+        self.assertEqual((target / "source-link.tgskin.sig").read_text(), "keep")
 
 
 class CallPreflightTests(unittest.TestCase):
@@ -1187,7 +1257,7 @@ class CallPreflightTests(unittest.TestCase):
         self.output.mkdir(parents=True)
         (self.root / "grammars.dat").write_text("words")
         self.jobs, self.checked, self.began = 4, [], []
-        changed = {"CALL_ENGINE": self.root / "core-xprojects/calls/build", "FFMPEG": self.root / "core-xprojects/ffmpeg/build",
+        changed = {**window_fixture(self.root), "CALL_ENGINE": self.root / "core-xprojects/calls/build", "FFMPEG": self.root / "core-xprojects/ffmpeg/build",
                    "GRAMMARS": self.root / "grammars.dat", "PACKAGE": self.root / "packages/TelegramHost", "PROGRAM": str,
                    "run": lambda *_, **__: None, "products": lambda *_, **__: self.output,
                    "app_information": lambda *_, **__: {"SOURCE": "DEBUG"}, "build_helpers": lambda *_, **__: None}
@@ -1297,6 +1367,20 @@ class CallPreflightTests(unittest.TestCase):
         self.assertEqual(self.start("Linux"), "the preflight stops the build")
         self.assertEqual(self.checked, [([], [build.FFMPEG])])
 
+    def test_mac_records_the_environment_passed_to_the_build(self):
+        def key(**environment):
+            arguments = ["build.py", "--engine", str(self.root / "engine")]
+            with patch.dict(os.environ, environment, clear=True), patch.object(sys, "argv", arguments), \
+                 patch.multiple(build, SYSTEM="Darwin", ROOT=self.root, SYSTEM_HEADERS=self.root / "headers"), \
+                 patch.object(build.unchanged, "program", return_value="Telegram") as lookup, contextlib.redirect_stdout(io.StringIO()):
+                build.main()
+                return lookup.call_args.args[1]
+
+        before = key()
+        self.assertIsNotNone(before)
+        self.assertEqual(key(MACOSX_DEPLOYMENT_TARGET="12.0", LOOM_PORTABLE="0", CARGO_PROFILE_RELEASE_STRIP="symbols"), before)
+        self.assertNotEqual(key(RUSTFLAGS="-Cdebuginfo=1"), before)
+
     def test_mac_passes_the_preflight_without_any_call_engine(self):
         arguments = ["build.py", "--engine", str(self.root / "engine")]
         with patch.dict(os.environ), patch.object(sys, "argv", arguments), patch.object(build, "SYSTEM", "Darwin"), \
@@ -1317,11 +1401,11 @@ class FfmpegPreflightTests(unittest.TestCase):
         self.output.mkdir(parents=True)
         (self.root / "grammars.dat").write_text("words")
         self.jobs, self.began, self.films, self.commands = 4, [], [], []
-        self.machine, self.present = "AMD64", {"git", "swift", "cargo", "plutil"}
+        self.machine, self.present = "AMD64", {"git", "swift", "cargo"}
         self.engine = self.root / "engine"
-        for path in ("engine/Package.swift", "engine/native/Cargo.toml", "packages/Loom/Devkit/gpui/Cargo.toml", "third-party/widget-sandbox/Package.swift", "submodules/tlottie/Cargo.toml", "submodules/tinyasr/Cargo.toml"):
+        for path in ("engine/Package.swift", "engine/native/Cargo.toml", "packages/Loom/Devkit/gpui/Cargo.toml", "third-party/widget-sandbox/Package.swift", "submodules/tlottie/Cargo.toml", "submodules/tinyasr/Cargo.toml", "submodules/libprisma/libprisma/grammars.dat"):
             self.write(path)
-        changed = {"ROOT": self.root, "CALL_ENGINE": self.root / "core-xprojects/calls/build", "FFMPEG": self.root / "core-xprojects/ffmpeg/build",
+        changed = {"ROOT": self.root, **window_fixture(self.root), "CALL_ENGINE": self.root / "core-xprojects/calls/build", "FFMPEG": self.root / "core-xprojects/ffmpeg/build",
                    "GRAMMARS": self.root / "grammars.dat", "PACKAGE": self.root / "packages/TelegramHost", "PROGRAM": str,
                    "run": self.run_command, "products": lambda *_, **__: self.output, "app_information": lambda *_, **__: {"SOURCE": "DEBUG"},
                    "build_helpers": lambda *_, **__: None, "check_helpers": self.check_helpers, "build_ffmpeg": self.build_ffmpeg}
@@ -1329,7 +1413,7 @@ class FfmpegPreflightTests(unittest.TestCase):
             patcher = patch.object(build, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        for owner, name, value in ((build, "call_engine", self.call_engine),):
+        for owner, name, value in ((build, "call_engine", self.call_engine), (requirements, "windows_sdk_problems", lambda: [])):
             patcher = patch.object(owner, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -1378,8 +1462,13 @@ class FfmpegPreflightTests(unittest.TestCase):
         for path in ("submodules/tg_owt/CMakeLists.txt", "submodules/tgcalls/tgcalls", "submodules/telegram-ios/third-party/td/td/CMakeLists.txt"):
             self.write(path)
 
+    def pkg_config(self, command, *, capture_output):
+        self.assertEqual(command[:2], ["pkg-config", "--exists"])
+        return subprocess.CompletedProcess(command, 0)
+
     def start(self, *arguments, system="Windows"):
-        with patch.object(sys, "argv", ["build.py", "--engine", str(self.engine), "--jobs", str(self.jobs), *arguments]), \
+        probes = patch.object(subprocess, "run", self.pkg_config) if system == "Linux" else contextlib.nullcontext()
+        with probes, patch.object(sys, "argv", ["build.py", "--engine", str(self.engine), "--jobs", str(self.jobs), *arguments]), \
              patch.object(build, "SYSTEM", system), patch.object(platform, "machine", lambda: self.machine), \
              patch.object(shutil, "which", self.which), patch.object(requirements, "answer", self.answer), \
              contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as stopped:
@@ -1479,7 +1568,7 @@ class FfmpegPreflightTests(unittest.TestCase):
         self.write("core-xprojects/ffmpeg/build/arm64/include/libavformat/avformat.h")
         self.telegram_ios()
         message = self.start(system="Linux")
-        self.assertIn("missing programs: clang-18, ld.lld-18", message)
+        self.assertIn("missing programs: clang-18, clang++-18, ld.lld-18", message)
         self.assertEqual(self.began, [])
         self.assertEqual(self.commands, [])
         self.assertEqual(self.films, [])
@@ -1492,7 +1581,7 @@ class FfmpegPreflightTests(unittest.TestCase):
         self.write("core-xprojects/ffmpeg/build/arm64/unfinished")
         self.telegram_ios()
         message = self.start(system="Linux")
-        self.assertIn("missing programs: clang-18, ld.lld-18", message)
+        self.assertIn("missing programs: clang-18, clang++-18, ld.lld-18", message)
         self.assertIn("is left from a build that stopped before its end", message)
         self.assertEqual(self.began, [])
         self.assertEqual(self.commands, [])
@@ -1568,6 +1657,10 @@ class FfmpegPreflightTests(unittest.TestCase):
         self.assertEqual(checked, [])
         self.assertEqual(self.began, [self.jobs])
 
+    def test_window_lock_is_copied_inside_the_preflight_fixture(self):
+        self.assertEqual(self.start("--unchecked"), "the call engine build began")
+        self.assertEqual((self.root / "rust/window/Cargo.lock").read_bytes(), b"fixture window lock")
+
     def test_a_ready_windows_checkout_passes_the_preflight_without_any_build_tool(self):
         self.library()
         self.ffmpeg_header()
@@ -1628,20 +1721,65 @@ class RecordTests(unittest.TestCase):
                 file.write_text("another")
                 self.assertIsNone(build.unchanged.program(record, build.unchanged.inputs([source.parent], [product.parent])))
 
+    def test_mac_tracks_only_the_services_copied_from_the_other_app(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            app = root / "Telegram.app"
+            service = app / "Contents/XPCServices/Decode.xpc/Contents/MacOS/Decode"
+            service.parent.mkdir(parents=True)
+            service.write_bytes(b"one")
+            options = SimpleNamespace(services=None, configuration="debug", sample_account=False)
+
+            def inputs():
+                return build.inputs(options, root / "engine", root / "scratch")
+
+            with patch.multiple(build, SYSTEM="Darwin", ROOT=root / "checkout", SYSTEM_HEADERS=root / "headers", run=Mock(return_value="version")):
+                without = inputs()
+                options.services = app
+                before = inputs()
+                self.assertNotEqual(before, without)
+                for name in ("Resources/Icon", "MacOS/Telegram"):
+                    file = app / "Contents" / name
+                    file.parent.mkdir()
+                    file.write_bytes(b"unrelated")
+                self.assertEqual(inputs(), before)
+                service.write_bytes(b"updated")
+                self.assertNotEqual(inputs(), before)
+
+    def test_mac_rejects_missing_services_even_with_a_cached_app(self):
+        with tempfile.TemporaryDirectory() as folder:
+            arguments = ["build.py", "--unchecked", "--engine", folder, "--services", str(Path(folder) / "Missing.app")]
+            with patch.object(sys, "argv", arguments), patch.object(build, "SYSTEM", "Darwin"), \
+                 patch.object(build, "inputs", return_value="same"), patch.object(build.unchanged, "program", return_value="Telegram"), \
+                 self.assertRaisesRegex(SystemExit, "XPCServices"):
+                build.main()
+
 
 class FootprintTests(unittest.TestCase):
-    def test_child_directories_use_the_scan_instead_of_reopening_each_path(self):
+    def test_child_directories_are_reopened_only_where_the_scan_lists_old_times(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch).resolve()
             child = root / "Sources"
             child.mkdir()
             (child / "Page.swift").write_text("one")
-            with patch.object(os, "stat", wraps=os.stat) as lookup:
+            with patch.object(os, "stat", wraps=os.stat) as lookup, patch.object(os, "lstat", wraps=os.lstat) as reopened:
                 before = build.unchanged.footprint([root])
             self.assertNotIn(str(child), [call.args[0] for call in lookup.call_args_list])
+            self.assertEqual(os.name == "nt", str(child) in [call.args[0] for call in reopened.call_args_list])
             info = child.stat()
             os.utime(child, ns=(info.st_atime_ns, info.st_mtime_ns - 2_000_000_000))
             self.assertNotEqual(before, build.unchanged.footprint([root]))
+
+    def test_the_run_after_a_build_finds_the_footprint_that_the_build_left(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            products = root / "Products"
+            products.mkdir()
+            info = products.stat()
+            os.utime(products, ns=(info.st_atime_ns, info.st_mtime_ns - 2_000_000_000))
+            (products / "Telegram").write_text("made")
+            left = build.unchanged.footprint([root])
+            self.assertEqual(left, build.unchanged.footprint([root]))
 
     def test_removed_child_during_scan_disables_reuse(self):
         with tempfile.TemporaryDirectory() as scratch:
@@ -1797,6 +1935,88 @@ class UnchangedTests(unittest.TestCase):
         with patch.object(build.unchanged, "footprint", unreadable):
             self.assertTrue(self.is_built())
             self.assertTrue(self.is_built())
+
+
+class LinkedSourcesTests(unittest.TestCase):
+    def test_of_resolves_the_root_package_once_for_linked_targets(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        described = {
+            "name": "Demo",
+            "products": [{"name": "App", "targets": ["App"]}],
+            "targets": [
+                {"name": "App", "path": "Sources/App", "sources": ["main.swift"], "target_dependencies": ["Core"], "product_dependencies": []},
+                {"name": "Core", "path": "Sources/Core", "sources": ["core.swift"], "target_dependencies": [], "product_dependencies": []},
+            ],
+            "dependencies": [],
+        }
+        resolve = Path.resolve
+        calls = []
+
+        def record(path, *args, **kwargs):
+            calls.append(path)
+            return resolve(path, *args, **kwargs)
+
+        with patch.object(Path, "resolve", record):
+            manifests, folders, resources = LinkedSources(describe=lambda _: described).of(root, "App")
+        self.assertEqual(calls, [root])
+        self.assertEqual(manifests, [root.resolve() / "Package.swift"])
+        self.assertEqual(folders, {root.resolve() / "Sources/App": frozenset({"main.swift"}), root.resolve() / "Sources/Core": frozenset({"core.swift"})})
+        self.assertEqual(resources, set())
+
+    def test_of_indexes_targets_once_and_caches_product_providers(self):
+        root = Path(tempfile.mkdtemp())
+        dep = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        self.addCleanup(shutil.rmtree, dep)
+        iterated = 0
+
+        class CountingList(list):
+            def __iter__(self):
+                nonlocal iterated
+                for item in super().__iter__():
+                    iterated += 1
+                    yield item
+
+        chain = [
+            {
+                "name": f"T{i}",
+                "path": f"Sources/T{i}",
+                "sources": [f"t{i}.swift"],
+                "target_dependencies": [f"T{i + 1}"] if i < 99 else [],
+                "product_dependencies": ["Lib"],
+            }
+            for i in range(100)
+        ]
+        packages = {
+            root.resolve(): {
+                "name": "Demo",
+                "products": [{"name": "App", "targets": ["T0"]}],
+                "targets": CountingList(chain),
+                "dependencies": [{"identity": "lib", "type": "fileSystem", "path": str(dep)}],
+            },
+            dep.resolve(): {
+                "name": "LibPkg",
+                "products": [{"name": "Lib", "targets": ["Lib"]}],
+                "targets": [{"name": "Lib", "path": "Sources/Lib", "sources": ["lib.swift"], "target_dependencies": [], "product_dependencies": []}],
+                "dependencies": [],
+            },
+        }
+        resolve = Path.resolve
+        dep_resolves = 0
+
+        def record(path, *args, **kwargs):
+            nonlocal dep_resolves
+            if path == dep:
+                dep_resolves += 1
+            return resolve(path, *args, **kwargs)
+
+        with patch.object(Path, "resolve", record):
+            manifests, folders, _ = LinkedSources(describe=packages.__getitem__).of(root, "App")
+        self.assertEqual(iterated, 100)
+        self.assertEqual(dep_resolves, 1)
+        self.assertEqual(len(folders), 101)
+        self.assertEqual(manifests, sorted([root.resolve() / "Package.swift", dep.resolve() / "Package.swift"]))
 
 
 if __name__ == "__main__":

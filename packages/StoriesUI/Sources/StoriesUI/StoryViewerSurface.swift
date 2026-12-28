@@ -369,7 +369,8 @@ public enum StoryViewerLoomLibrary {
     private static func present(_ context: any AccountContextProtocol, storyContent: StoryContentContext, peerId: PeerId,
                                 initial: StoryInitialIndex?, origin: AnalyticsContext) {
         let session = Session(context: context, stories: storyContent, initialId: initial, analyticsContext: origin.restricting(peerId: peerId))
-        LoomScreens.present("stories.viewer", context: context, native: ["session": session, "analyticsContext": session.analyticsOrigin], style: .background)
+        let viewer = LoomScreens.present("stories.viewer", context: context, native: ["session": session, "analyticsContext": session.analyticsOrigin], style: .background)
+        LoomModals.darkStages.add(viewer)
     }
 
     static func showStories<Context: AccountContextProtocol>(context: Context, isHidden: Bool, initialId: StoryInitialIndex?, singlePeer: Bool, analyticsContext: AnalyticsContext?) {
@@ -1477,7 +1478,7 @@ public enum StoryViewerLoomLibrary {
                 interactions?.presentation.mediaCall?.call?.setDefaultSendAs(peerId)
             }
             chatSession.sendAppFile = { [weak self] file, _, _, _, _, _, _ in self?.handleSendStoryFile(file: file, inheritedContext: nil, stickerRequest: nil) }
-            chatSession.sendAppFileWithContext = { [weak self] file, _, _, _, _, _, _, inheritedContext in
+            chatSession.sendAppFileWithContext = { [weak self] file, _, _, _, _, _, _, _, inheritedContext in
                 self?.handleSendStoryFile(file: file, inheritedContext: inheritedContext, stickerRequest: nil)
             }
             chatSession.sendCreatedStickerWithAnalytics = { [weak self] file, inheritedContext, stickerRequest in
@@ -1848,9 +1849,9 @@ public enum StoryViewerLoomLibrary {
                     call.deleteMessage(id: message.id, authorId: authorId, reportSpam: result[1] == .bool(true), deleteAll: result[2] == .bool(true))
                     switch StoryStreamBan(result, storyPeerId: storyPeerId, accountPeerId: context.peerId) {
                     case .block:
-                        _ = context.engine.privacy.requestUpdatePeerIsBlocked(peerId: authorId, isBlocked: true).startStandalone()
+                        _ = context.setBlocked(authorId, window: context.hostWindow).startStandalone()
                     case let .channel(peerId):
-                        _ = context.peerChannelMemberCategoriesContextsManager.updateMemberBannedRights(peerId: peerId, memberId: authorId, bannedRights: TelegramChatBannedRights(flags: [.banReadMessages], untilDate: Int32.max)).startStandalone()
+                        _ = context.setRights(TelegramChatBannedRights(flags: [.banReadMessages], untilDate: Int32.max), of: [authorId], in: peerId).startStandalone()
                     case nil:
                         break
                     }
@@ -2007,7 +2008,7 @@ public enum StoryViewerLoomLibrary {
                     finish(true)
                 } else {
                     interactions.update { $0.lock = true }
-                    _ = origin.preservingPresentation(Sender.enqueue(input: input, context: context, peerId: peerId, replyId: nil, threadId: nil, replyStoryId: .init(peerId: peerId, id: id), sendAsPeerId: nil, sendPaidMessageStars: slice?.additionalPeerData.paidMessage)).start(completed: {
+                    _ = origin.preservingPresentation(Sender.enqueue(input: input, context: context, peerId: peerId, replyId: nil, threadId: nil, replyStoryId: .init(peerId: peerId, id: id), sendPaidMessageStars: slice?.additionalPeerData.paidMessage)).start(completed: {
                         finish(false)
                     })
                 }

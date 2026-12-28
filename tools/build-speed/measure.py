@@ -26,6 +26,7 @@ PROBE_SITES = {
 LOOM_PROBE = "packages/ChatUI/Sources/ChatUI/Loom/chat.dice.stake.loom"
 STRINGS = "Telegram-Mac/en.lproj/Localizable.strings"
 MAC = sys.platform == "darwin"
+WINDOWS_LOCK_OFFSET = 1 << 30
 SCENARIOS = ("body", "public", "internal", "loom", "strings", "noop")
 
 
@@ -98,14 +99,18 @@ def build(folder, output, extra, package):
     directory = os.path.join(REPO, "packages", package) if package else REPO
     if MAC and os.path.exists(BUILDLOCK):
         command = [BUILDLOCK] + command
+    env = None
+    if MAC and package:
+        env = os.environ.copy()
+        env.pop("CODEX_TOOL_CALL_ID", None)
     start = time.time()
-    status = subprocess.call(command, cwd=directory, stdout=output, stderr=subprocess.STDOUT)
+    status = subprocess.call(command, cwd=directory, env=env, stdout=output, stderr=subprocess.STDOUT)
     return status, time.time() - start
 
 
 def count_swiftpm(text: str) -> dict[str, object]:
     steps = re.findall(
-        r"^\[\d+/\d+\] (Compiling|Emitting module|Linking) (\S+)(?: (\S+\.swift))?[ \t]*\r?$",
+        r"^\[\d+/\d+\] (Compiling|Emitting module|Linking) (\S+)(?: ([^\r\n]+?\.swift))?[ \t]*\r?$",
         text,
         re.MULTILINE,
     )
@@ -151,7 +156,10 @@ def count_xcode(text):
     per_target = {}
     for _, target in dict.fromkeys(compiled):
         per_target[target] = per_target.get(target, 0) + 1
-    steps, _, summary = text.partition("Build Timing Summary")
+    if match := re.search(r"^[ \t]*Build Timing Summary[ \t]*\r?$", text, re.M):
+        steps, summary = text[:match.start()], text[match.end():]
+    else:
+        steps, summary = text, ""
     timing = re.findall(r"^(\w[\w ]*?) \((\d+) tasks?\) \| ([\d.]+) seconds", summary, re.M)
     links = re.findall(r"^Ld ((?:\\.|[^\s\\])+)", steps, re.M)
     return {
@@ -223,6 +231,25 @@ def main():
     folder = args.dd if MAC else args.engine
     if not folder:
         parser.error("--dd is needed on the Mac" if MAC else "--engine is needed on Linux and Windows")
+    with open(__file__, "rb") as script:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                script.seek(WINDOWS_LOCK_OFFSET)
+                msvcrt.locking(script.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(script, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            sys.exit(f"Cannot lock this checkout for measurement. Run one measurement at a time. {error}")
+        try:
+            run_scenario(args, folder)
+        finally:
+            if sys.platform == "win32":
+                msvcrt.locking(script.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def run_scenario(args, folder):
     os.makedirs(args.out, exist_ok=True)
     label = " ".join(part for part in (args.scenario, args.module, args.xcode_package, args.label) if part)
     results = {}

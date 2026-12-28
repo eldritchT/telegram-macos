@@ -15,14 +15,29 @@ fn texts_that_look_the_same_are_the_same() {
         ("\u{105E4}", "\u{105DA}\u{307}"),
         ("\u{113C5}", "\u{113C2}\u{113C2}"),
         ("\u{16D6A}", "\u{16D63}\u{16D67}\u{16D67}"),
+        ("йод ёж", "и\u{306}од е\u{308}ж"),
+        ("xa\u{301}\u{323}й", "xa\u{323}\u{301}и\u{306}"),
+        ("ấ", "a\u{302}\u{301}"),
+        ("ấ", "â\u{301}"),
         ("", ""),
     ] {
         assert!(is_same(left, right), "{left:?} {right:?}");
         assert!(is_same(right, left), "{right:?} {left:?}");
     }
-    for (left, right) in
-        [("a", "A"), ("a", "a\u{301}"), ("a\u{301}\u{300}", "a\u{300}\u{301}"), ("ﬁ", "fi"), ("각", "가")]
-    {
+    for (left, right) in [
+        ("a", "A"),
+        ("a", "a\u{301}"),
+        ("a\u{301}\u{300}", "a\u{300}\u{301}"),
+        ("ﬁ", "fi"),
+        ("각", "가"),
+        ("й", "и"),
+        ("йод", "иод"),
+        ("Дмитрий", "Дмитриев"),
+        ("Привет", "Приветствие"),
+        ("a\u{301}й", "a\u{301}и\u{308}"),
+        ("ấ", "ầ"),
+        ("", "а"),
+    ] {
         assert!(!is_same(left, right), "{left:?} {right:?}");
     }
 }
@@ -66,6 +81,15 @@ fn a_character_can_hold_many_letters_of_unicode() {
     assert!(
         joins_the_last('\u{301}') && joins_the_last('\u{200D}') && joins_the_last('\u{903}') && !joins_the_last('a')
     );
+}
+
+#[test]
+fn every_letter_ends_beside_another_unless_it_joins() {
+    for letter in '\0'..=char::MAX {
+        let text = format!("é{letter}é");
+        assert_eq!(cluster_end(&text, 0) == 2, !joins_the_last(letter), "{letter:?}");
+        assert_eq!(cluster_end(&text, 2) == text.len() - 2, !joins_the_next(letter), "{letter:?}");
+    }
 }
 
 #[test]

@@ -285,6 +285,7 @@ name = "loom-tools"
 version = "0.1.0"
 dependencies = [
  "loom-compiler",
+ "loom-numbers",
  "loom-runtime",
  "loom-strings",
  "loom-svg",
@@ -681,6 +682,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "telegram-jpeg-2000"
+version = "0.1.0"
+
+[[package]]
 name = "telegram-jpeg-writer"
 version = "0.1.0"
 
@@ -862,6 +867,7 @@ version = "0.1.0"
 dependencies = [
  "path-raster",
  "telegram-characters",
+ "telegram-jpeg-2000",
  "telegram-picture-compression",
 ]
 
@@ -996,7 +1002,10 @@ dependencies = [
  "telegram-export-archive",
  "telegram-export-text",
  "telegram-folder-badges",
+ "telegram-formulas",
  "telegram-frame-pixels",
+ "telegram-h264-units",
+ "telegram-headless-pictures",
  "telegram-host-names",
  "telegram-html-preview",
  "telegram-image-blur",
@@ -1016,6 +1025,7 @@ dependencies = [
  "telegram-neural-motion",
  "telegram-news-avatars",
  "telegram-news-changes",
+ "telegram-news-reader-plan",
  "telegram-notification-store",
  "telegram-particles",
  "telegram-pdf",
@@ -1046,6 +1056,7 @@ dependencies = [
  "telegram-text-runs",
  "telegram-theme-filter",
  "telegram-tiff-pictures",
+ "telegram-update-feed",
  "telegram-video-thumbnail",
  "telegram-video-trim",
  "telegram-webp-writer",

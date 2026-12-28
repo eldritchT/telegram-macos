@@ -93,6 +93,7 @@ final class GalleryEntryTests: XCTestCase {
         XCTAssertTrue(attached.canShare(cachedData: nil))
         XCTAssertFalse(embedded.canShare(cachedData: nil))
         XCTAssertNil(embedded.interfaceState)
+        XCTAssertNil(GalleryEntry.instantMedia(instant(3), message(1)).interfaceState)
         XCTAssertEqual(attached.interfaceState?.0, peerId)
 
         let image = LoomImage(size: CGSize(width: 13, height: 17))
@@ -145,6 +146,8 @@ final class GalleryEntryTests: XCTestCase {
         let group = TelegramGroup(id: groupId, title: "Group", photo: [], participantCount: 2, role: .creator(rank: nil), membership: .Member, flags: [.copyProtectionEnabled], defaultBannedRights: nil, migrationReference: nil, creationDate: 0, version: 0)
         let groupMessage = Message(stableId: 2, stableVersion: 0, id: MessageId(peerId: groupId, namespace: Namespaces.Message.Cloud, id: 2), globallyUniqueId: nil, groupingKey: nil, groupInfo: nil, threadId: nil, timestamp: 2, flags: [], tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil, author: user, text: "", attributes: [], media: [image(2)], peers: SimpleDictionary([groupId: group]), associatedMessages: .init(), associatedMessageIds: [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
         let groupEntry = GalleryEntry.media(image(2), 0, groupMessage)
+        XCTAssertEqual(groupEntry.interfaceState?.0, user.id)
+        XCTAssertEqual(groupEntry.interfaceState?.1, TimeInterval(groupMessage.timestamp))
         XCTAssertFalse(groupEntry.canShare(cachedData: nil))
         XCTAssertTrue(groupEntry.isProtected(cachedData: nil))
     }
@@ -156,6 +159,23 @@ final class GalleryEntryTests: XCTestCase {
         defer { gallery.close(false) }
         gallery.window.setFrame(CGRect(x: 0, y: 0, width: 700, height: 500), display: true, animate: false)
         XCTAssertEqual(try XCTUnwrap(gallery.pager.selectedMagnifyView).view.frame.midX, 350, accuracy: 1)
+    }
+
+    func testTheFullListOpensTheChosenPhotoButLeavesTheOneThatWasPagedTo() {
+        TestTheme.install()
+        let context = GalleryAdReportTests.Context(window: TestWindow.make(CGSize(width: 900, height: 600)))
+        let photos = (0 ..< 3).map { MGalleryPhotoItem(context, .media(image(Int64($0)), $0, message(1)), CGSize(width: 900, height: 600)) }
+        let gallery = GalleryViewer(context: context, media: [], firstIndex: 0, parent: message(1), cachedPeerData: nil)
+        func shown(adding added: [Int] = [], removing removed: [Int] = [], selected: Int) -> Int? {
+            gallery.showPhotos((removed, added.map { ($0, photos[$0]) }, []), selected: selected)
+            return photos.firstIndex { $0 === gallery.pager.selectedItem }
+        }
+        XCTAssertEqual(shown(adding: [0], selected: 0), 0)
+        XCTAssertEqual(shown(adding: [1, 2], selected: 1), 1)
+        gallery.pager.next()
+        XCTAssertEqual(shown(selected: 1), 2)
+        XCTAssertEqual(shown(removing: [1], selected: 0), 2)
+        XCTAssertEqual(shown(removing: [1], selected: 0), 0)
     }
 
     func testTheViewerKnowsAProtectedPrivateChatFromEveryDoor() throws {

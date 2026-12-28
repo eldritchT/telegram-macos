@@ -207,6 +207,11 @@ OtherHooks.run = run"""}
             with patch.object(program, "start", lambda part: started.append(len(part)) or len(part)):
                 program.run()
         self.assertEqual(started, [pages.PRESSES, 1, pages.PRESSES + 1])
+        seen = []
+        program = pages.Program("Telegram", "day", [{"id": f"p{i}", "click": []} for i in range(pages.PRESSES * 3 + 1)], 1)
+        with patch.object(program, "start", lambda part: seen.append(len(part)) or len(part)):
+            program.run()
+        self.assertEqual(seen, [pages.PRESSES, pages.PRESSES, pages.PRESSES, 1])
 
     def test_a_focused_field_and_page_effects(self):
         for effect in ("already focused", "asks its caller: open"):
@@ -791,7 +796,7 @@ final class Host {
 
 
 class PageSelectionTests(unittest.TestCase):
-    def survey(self, ids, click, limit=None):
+    def survey(self, ids, click, limit=None, documents=None):
         registry = {name: {"id": name} for name in ("chat.screen", "settings.appearance")}
         visited = []
         output, errors = io.StringIO(), io.StringIO()
@@ -814,7 +819,7 @@ class PageSelectionTests(unittest.TestCase):
         if ids:
             arguments += ["--only", *ids]
         with patch.object(sys, "argv", arguments), patch.object(pages, "registry", return_value=registry), \
-                patch.object(pages, "documents", return_value={}), patch.object(pages, "Code", Code), \
+                patch.object(pages, "documents", return_value=documents or {}), patch.object(pages, "Code", Code), \
                 patch.object(pages.Program, "start", start), patch.object(output, "reconfigure", create=True), \
                 contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
             try:
@@ -836,12 +841,21 @@ class PageSelectionTests(unittest.TestCase):
 
     def test_only_keeps_all_valid_requests(self):
         for click in (False, True):
-            for ids in ([], ["chat.screen"], ["settings.appearance", "chat.screen"]):
+            for ids in ([], ["chat.screen"], ["settings.appearance", "chat.screen"], ["chat.screen", "chat.screen"]):
                 with self.subTest(click=click, ids=ids):
                     status, visited, errors = self.survey(ids, click)
                     self.assertEqual(status, 0)
                     self.assertEqual(visited, set(ids or ("chat.screen", "settings.appearance")))
                     self.assertEqual(errors, "")
+
+    def test_only_reads_the_selected_page_source(self):
+        selected = Mock()
+        selected.read_text.return_value = ""
+        skipped = Mock()
+        documents = {"chat.screen": selected, "settings.appearance": skipped}
+        self.assertEqual(self.survey(["chat.screen"], False, documents=documents), (0, {"chat.screen"}, ""))
+        selected.read_text.assert_called_once_with(encoding="utf-8")
+        skipped.read_text.assert_not_called()
 
     def test_only_refuses_every_unknown_request_before_launching_pages(self):
         for click in (False, True):
@@ -968,6 +982,19 @@ class ProgramLookupTests(unittest.TestCase):
         for system in ("Linux", "Darwin"):
             with self.subTest(system=system):
                 self.survey(program, system=system)
+
+    def test_refused_page_looks_up_host_arguments_once_across_themes(self):
+        calls = []
+
+        class RecordingCode(Code):
+            def natives(self, header, source):
+                calls.append((header, source))
+                return ["peer"]
+
+        refused = {"end": "refused", "log": pages.PageLog(), "actions": set()}
+        report = pages.table({"a": {"id": "a"}}, {"a": "meta host = \"Demo.Host\""}, {"day": {"a": refused}, "night": {"a": refused}}, {}, RecordingCode())
+        self.assertEqual(len(calls), 1)
+        self.assertIn("| `a` | no: needs `peer` from its caller |", report)
 
 
 if __name__ == "__main__":

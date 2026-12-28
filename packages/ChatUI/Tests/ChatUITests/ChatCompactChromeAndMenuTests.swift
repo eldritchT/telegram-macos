@@ -12,11 +12,11 @@ final class ChatCompactChromeAndMenuTests: ChatUITestCase {
         XCTAssertEqual(ChatCompactCallCard.arrowY(containerHeight: 36, arrowHeight: 10), 22)
 
         let failedStamp = ChatCompactStickerStamp(date: CGSize(width: 44, height: 12), state: nil, read: nil, stateIsEnd: true, overlay: true,
-                                                  hasEffect: false, rightLead: 0, failed: CGSize(width: 14, height: 14))
+                                                  rightLead: 0, failed: CGSize(width: 14, height: 14))
         XCTAssertLessThan(try XCTUnwrap(failedStamp.failed).maxX, try XCTUnwrap(failedStamp.date).minX)
 
         let sendingStamp = ChatCompactStickerStamp(date: CGSize(width: 44, height: 12), state: nil, read: nil, stateIsEnd: true, overlay: true,
-                                                   hasEffect: false, rightLead: 0, sending: true)
+                                                   rightLead: 0, sending: true)
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(sendingStamp.sending).minX, try XCTUnwrap(sendingStamp.date).maxX)
     }
 
@@ -36,7 +36,9 @@ final class ChatCompactChromeAndMenuTests: ChatUITestCase {
             (CGPoint(x: 50, y: 40), 1, 0, false),
             (CGPoint(x: 152, y: 40), 1, 1, false),
             (CGPoint(x: -19, y: 40), 1, 0, false),
-            (CGPoint(x: 110, y: 40), 1, 0, false),
+            (CGPoint(x: 101, y: 40), 1, 0, false),
+            (CGPoint(x: 102, y: 40), 1, 1, false),
+            (CGPoint(x: 110, y: 40), 1, 1, false),
             (CGPoint(x: 221, y: 40), 1, 1, false),
             (CGPoint(x: 50, y: 81), 1, 1, true),
             (CGPoint(x: 50, y: 100), 1, 1, true),

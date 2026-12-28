@@ -37,6 +37,7 @@ final class ChatLoomDrawnChromeAvatars: LoomLayeredImageSource {
     private var source: (any LoomPeerAvatarSource)?
     private weak var account: Account?
     private(set) var fallback: LoomImageSource?
+    private let themed = ThemedImages()
 
     func attach(fallback: LoomImageSource?) -> LoomImageSource {
         if fallback !== self { self.fallback = fallback }
@@ -85,11 +86,7 @@ final class ChatLoomDrawnChromeAvatars: LoomLayeredImageSource {
                 update(nil, false)
                 return nil
             }
-            let disposable = (ChatLoomDrawnRichImages.signal(entry.peer, message: entry.message, account: account, size: size, scale: scale,
-                                                                         font: ChatLoomDrawnRowChrome.avatarFont(size)) |> deliverOnMainQueue).start(next: { image, animated in
-                update(image, animated)
-            })
-            return LoomImageRequest { disposable.dispose() }
+            return themed.keep({ ChatLoomDrawnRichImages.signal(entry.peer, message: entry.message, account: account, size: size, scale: scale, font: ChatLoomDrawnRowChrome.avatarFont(size)) }, update: update)
         }
         guard let source else {
             update(nil, false)
@@ -229,11 +226,6 @@ struct ChatLoomDrawnRowChrome {
         }
     }
 
-    @inline(__always)
-    static func valid(_ rect: CGRect) -> Bool {
-        ChatLoomDrawnRecord.validRect(rect)
-    }
-
     static func badgePressID(_ region: ChatLoomTextBubble.Region, key: Int) -> String {
         "badge-\(region.rawValue)-\(key)"
     }
@@ -273,7 +265,7 @@ struct ChatLoomDrawnRowChrome {
 
     private mutating func addComments(_ data: Comments, _ place: LoomRecord) -> Bool {
         let bar = CGSize(width: data.width, height: ChatHistoryMetrics.channelCommentsBubbleHeight)
-        guard let plan = ChatHistoryStatus.plan("commentsBar", .record(place.merging(["bar": ChatHistoryStatus.size(bar)]))), let frame = ChatHistoryStatus.rect(plan["frame"]), Self.valid(frame),
+        guard let plan = ChatHistoryStatus.plan("commentsBar", .record(place.merging(["bar": ChatHistoryStatus.size(bar)]))), let frame = ChatHistoryStatus.rect(plan["frame"]), ChatLoomDrawnChrome.valid(frame),
               let leading = plan["leading"]?.asFiniteDouble, let trailing = plan["trailing"]?.asFiniteDouble else { return false }
         comments = CommentsFooter(frame: frame, bodyInset: (leading, trailing), data: data, icon: theme.icons[.channel_comments_bubble],
                                   arrow: theme.icons[.channel_comments_bubble_next])
@@ -460,12 +452,17 @@ struct ChatLoomDrawnRowChrome {
         message?.associatedMedia[MediaId(namespace: Namespaces.Media.CloudFile, id: fileId)] as? TelegramMediaFile
     }
 
-    mutating func addEffectBadge(_ effect: AvailableMessageEffects.MessageEffect, row: any ChatHistoryMessageRow, frame: CGRect) -> Bool {
+    mutating func addEffectBadge(_ effect: AvailableMessageEffects.MessageEffect, row: any ChatHistoryMessageRow, frame: CGRect) {
         let icon = row.context.reactions.available?.enabled.first(where: { $0.value.string == effect.emoticon })?.staticIcon
-        guard effect.effectAnimation != nil || icon != nil else { return false }
-        let file = icon?._parse() ?? effect.effectSticker._parse()
-        badges.append(.init(region: .effect, frame: frame, artwork: .effect(file: file, fallback: effect.emoticon)))
-        return true
+        families.insert(.effects)
+        if effect.effectAnimation != nil || icon != nil {
+            let file = icon?._parse() ?? effect.effectSticker._parse()
+            badges.append(.init(region: .effect, frame: frame, artwork: .effect(file: file, fallback: effect.emoticon)))
+        } else {
+            let layout = TelegramTextLayout(LoomCoreTextBackend.Label(effect.emoticon, font: .normal(10)))
+            let origin = frame.offsetBy(dx: -1, dy: 0).focus(layout.layoutSize).origin
+            parts.append(.init(suffix: "ce", text: .init(layout, drawingSize: layout.layoutSize, origin: origin), region: .effect))
+        }
     }
 
     static func control(source: String, owner: ChatLoomDrawnRows, size: NSSize) -> LoomNativeControl? {

@@ -1,5 +1,6 @@
 import XCTest
 @testable import InputDataUI
+import LoomCompiler
 import LoomCore
 import LoomUI
 
@@ -20,7 +21,7 @@ final class LoomKeyRecordingTests: XCTestCase {
         func tab() -> Int { UITestBootstrap.press(.Tab, "\t", in: window); return sections.pager.selectedIndex }
         page.view.addSubview(view)
         for host in [page.view, band.view] { window.contentView?.addSubview(host) }
-        sections.appear(false, on: page); XCTAssertEqual(tab(), 1)
+        sections.appear(false, on: page); XCTAssertEqual(tab(), 1); XCTAssertTrue(window.makeFirstResponder(band.view)); XCTAssertEqual(tab(), 1, "a control outside the page keeps Tab")
         XCTAssertFalse(LoomModals.recordsKey(key(other), for: view))
         band.focus(); XCTAssertEqual(tab(), 1)
         page.view.addSubview(band.view); band.focus(); XCTAssertEqual(tab(), 2)
@@ -28,5 +29,8 @@ final class LoomKeyRecordingTests: XCTestCase {
         XCTAssertTrue(LoomScreens.present(LoomScreenModal(screen), for: window, style: .overlay.animated(false)))
         XCTAssertEqual(tab(), 3)
         XCTAssertTrue(LoomModals.recordsKey(key(window), for: try XCTUnwrap(screen.loomView)))
+        let under = try LoomScreenController(.binary(LoomCompiler.compile("on key(name) {}\nText(\"Page\")").encoded()), environment: environment); var passed = 0
+        window.contentView?.addSubview(under.view); under.installKeyHandlers(); window.set(.LeftArrow, nil, with: under, priority: .low) { _ in passed += 1; return .rejected }
+        UITestBootstrap.press(.LeftArrow, "", in: window); XCTAssertEqual(passed, 1, "a page under a dialog leaves the arrows alone")
     }
 }

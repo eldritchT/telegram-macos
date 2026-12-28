@@ -82,14 +82,9 @@ extension ChatLoomDrawnPoll {
         return ActionStyle(text: label, size: size)
     }
 
-    static func avatarStackWidth(_ count: Int) -> CGFloat {
-        avatarSpacing * CGFloat(count) + 2
-    }
-
     static func addAvatars(_ peers: [Peer], at origin: CGPoint, id: String, message: Message, to chrome: inout ChatLoomDrawnChrome) -> Bool {
-        let shown = Array(peers.prefix(avatarLimit))
-        for index in shown.indices.reversed() {
-            let peer = shown[index]
+        for index in peers.indices.prefix(avatarLimit).reversed() {
+            let peer = peers[index]
             let rect = CGRect(x: origin.x + avatarSpacing * CGFloat(index), y: origin.y, width: avatarSize, height: avatarSize)
             let name = ChatLoomDrawnRichImages.avatar(peer, token: ChatLoomDrawnRichImages.token("poll", message, peer), font: .avatar(8.0))
             var element = ChatLoomDrawnElement.source("\(id).a\(index)", name, rect, mode: "stretch")
@@ -290,7 +285,6 @@ extension ChatLoomDrawnPoll {
         guard let plans = optionChromePlans(options, width: viewWidth, scale: scale), plans.count == options.count else { return nil }
         for (option, plan) in zip(options, plans) {
             let rect = CGRect(x: origin.x, y: origin.y + optionsTop + optionsHeight, width: viewWidth, height: option.contentHeight)
-            chrome.anchor(optionAnchor(option.identifier), rect)
             guard case let .record(plan) = plan,
                   addOption(option, plan: plan, rect: rect, message: message, account: card.account, token: token, now: now, scale: scale,
                             to: &chrome) else { return nil }
@@ -341,8 +335,9 @@ extension ChatLoomDrawnPoll {
         }
 
         if card.showResultsIn, let deadlineEnd = card.deadlineEnd {
+            let hidden = card.poll.hideResultsUntilClose
             guard let rect = ChatScreenLoomLayout.rect(footer["deadline"]) else { return nil }
-            let reading = resultsIn(until: deadlineEnd, now: currentTimestamp(card.timeDifference))
+            let reading = resultsIn(until: deadlineEnd, now: currentTimestamp(card.timeDifference), hidden: hidden)
             var element = ChatLoomDrawnElement.rect(resultsInID, rect, color: colors.grayText)
             element.custom = timeKind
             element.extra = ["title": .string(reading.text), "fs": .double(Double(LoomFont.normal(.small).pointSize))]
@@ -352,7 +347,7 @@ extension ChatLoomDrawnPoll {
                 var wasLive = reading.live
                 var armed = false
                 ChatLoomDrawnCountdown.watch(item, id: resultsInID) { [weak item] in
-                    let reading = resultsIn(until: deadlineEnd, now: currentTimestamp(difference))
+                    let reading = resultsIn(until: deadlineEnd, now: currentTimestamp(difference), hidden: hidden)
                     if armed, wasLive, !reading.live, let item { ChatLoomDrawnRichTextRefresh.invalidate(item) }
                     wasLive = reading.live
                     return reading
@@ -375,7 +370,8 @@ extension ChatLoomDrawnPoll {
             if !voters.isEmpty {
                 let point = CGPoint(x: typeFrame.maxX + 6, y: typeFrame.minY)
                 guard addAvatars(voters, at: point, id: "poll.voters", message: message, to: &chrome) else { return nil }
-                chrome.anchor("poll:voters", CGRect(x: point.x, y: point.y, width: avatarStackWidth(voters.count), height: avatarSize))
+                let width = avatarSpacing * CGFloat(voters.count) + 2
+                chrome.anchor("poll:voters", CGRect(x: point.x, y: point.y, width: width, height: avatarSize))
             }
         }
 
@@ -393,12 +389,7 @@ extension ChatLoomDrawnPoll {
 
         func formatted(_ key: String, _ args: [Value]) -> String? {
             if key == "ChatPoll.ViewVotes_other", let count = args.first?.asInt { return L.chatPoll.viewVotes(count) }
-            guard let argument = args.first?.asString else { return nil }
-            switch key {
-            case "MessageTimer.ShortDays": return L.messageTimer.shortDays(argument)
-            case "ChatPoll.ResultsIn": return L.chatPoll.resultsIn(argument)
-            default: return nil
-            }
+            return args.first?.asString.map { translate(key: key, [$0]) }
         }
     }
 
@@ -410,8 +401,8 @@ extension ChatLoomDrawnPoll {
         return output
     }
 
-    static func resultsIn(until end: Int32, now: Int32) -> ChatLoomDrawnCountdown.Reading {
-        let reading = footerOutput("read", [.int(Int(end)), .int(Int(now))])
+    static func resultsIn(until end: Int32, now: Int32, hidden: Bool) -> ChatLoomDrawnCountdown.Reading {
+        let reading = footerOutput("read", [.int(Int(end)), .int(Int(now)), .bool(hidden)])
         return .init(text: reading?["title"]?.asString ?? "", live: reading?["live"]?.isTruthy == true)
     }
 
@@ -558,10 +549,6 @@ extension ChatLoomDrawnPoll {
         return custom(framesKind, id: id, frame: frame, extra: ["fr": .list(frames), "d": .double(duration)])
     }
 
-    static func optionAnchor(_ identifier: Data) -> String {
-        "poll:option:\(identifier.base64EncodedString())"
-    }
-
     private static let optionChromeDocument = try? LoomScreenSource.bundled(id: "chat.history.poll.option-presentation", bundle: .module).bundledDocument()
 
     private static let optionEvaluator = LoomDocumentEvaluator(id: "chat.history.poll.option-presentation",
@@ -585,6 +572,8 @@ extension ChatLoomDrawnPoll {
     private static func addOption(_ option: ChatLoomPollOption, plan: LoomRecord, rect: CGRect, message: Message, account: Account?,
                                   token: String, now: TimeInterval, scale: CGFloat, to chrome: inout ChatLoomDrawnChrome) -> Bool {
         let optionKey = option.identifier.base64EncodedString()
+        let anchor = "poll:option:\(optionKey)"
+        chrome.anchor(anchor, rect)
         let id = "poll.o\(optionKey)"
         let chat = option.presentation.chat
         let incoming = option.isIncoming
@@ -659,13 +648,12 @@ extension ChatLoomDrawnPoll {
         if let media = option.media, let account {
             guard let mediaFrame = ChatScreenLoomLayout.rect(frames["media"]) else { return false }
             if addOptionMedia(media, id: "\(id).media", frame: mediaFrame, message: message, account: account, token: token, to: &chrome) {
-                chrome.anchor(optionAnchor(option.identifier) + ":media", mediaFrame)
+                chrome.anchor(anchor + ":media", mediaFrame)
             }
         }
         if !voters.isEmpty {
             guard let frame = ChatScreenLoomLayout.rect(frames["voters"]),
                   addAvatars(voters, at: frame.origin, id: "\(id).voters", message: message, to: &chrome) else { return false }
-            chrome.anchor(optionAnchor(option.identifier) + ":voters", frame)
         }
         if let count = option.voteCountText {
             guard let point = ChatScreenLoomLayout.point(frames["count"]),

@@ -269,6 +269,7 @@ class SuiteTests(unittest.TestCase):
 class SubmoduleTests(unittest.TestCase):
     def test_bridge_sources_follow_selected_suite_and_shard_without_a_toolchain(self):
         cases = [(["BoundedInflateTests"], True), (["HiddenSpaceTests"], True), (["LoomAudioPayloadTests"], True),
+                 (["AlbumGeometryTests"], True), (["DraftSavesTests"], False),
                  (["BoundedMemoryTests"], False), (["UpdateDeltaTests"], True), (["WalletBackupEnvelopesTests"], False),
                  (["UpdateDeltaTests", "WalletBackupEnvelopesTests", "--shards", "2", "--shard", "1"], True),
                  (["UpdateDeltaTests", "WalletBackupEnvelopesTests", "--shards", "2", "--shard", "2"], False),
@@ -292,7 +293,10 @@ class SubmoduleTests(unittest.TestCase):
             crate.touch()
             script = root / "rust/app/build.sh"
             cases = [(args, False, ["ContentDigestTests", "bridge", "BoundedInflateTests", "PictureCompressionTests"]),
+                     ([*args[:3], "DraftSavesTests", "AlbumGeometryTests"], False, ["DraftSavesTests", "bridge", "AlbumGeometryTests"]),
                      (args, True, ["ContentDigestTests", "bridge"]),
+                     ([*args[:3], "ContentDigestTests", "TextDetectionTests"], False, ["ContentDigestTests", "bridge", "TextDetectionTests"]),
+                     ([*args[:3], "TextDetectionTests"], True, ["bridge"]),
                      ([*args[:3], "QrStudioModelTests"], False, ["QrStudioModelTests"]),
                      ([*args[:3], "LoomAudioPayloadTests"], False, ["bridge", "LoomAudioPayloadTests"])]
             for selected, fail, expected in cases:
@@ -329,6 +333,17 @@ class SubmoduleTests(unittest.TestCase):
             with self.subTest(suite=suite):
                 command = [sys.executable, "-B", str(TOOLS / "test-linux-parsers"), "--submodules", suite]
                 self.assertIn("packages/Loom", subprocess.check_output(command, text=True).splitlines())
+
+    def test_text_detection_requires_bridge_sources_before_anything_runs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            loom = root / "packages/Loom"
+            loom.mkdir(parents=True)
+            (loom / "Package.swift").touch()
+            with mock.patch.object(tool, "ROOT", root), mock.patch("sys.argv", ["test-linux-parsers", "TextDetectionTests"]), \
+                    mock.patch.object(tool.subprocess, "run", side_effect=AssertionError("ran a command")):
+                with self.assertRaisesRegex(SystemExit, "git submodule update --init -- packages/Loom"):
+                    tool.main()
 
     def test_missing_submodule_is_named_before_anything_runs(self):
         with tempfile.TemporaryDirectory() as folder:

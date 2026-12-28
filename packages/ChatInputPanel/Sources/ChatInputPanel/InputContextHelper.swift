@@ -126,6 +126,8 @@ public final class InputContextHelper {
         self.highlightInsteadOfSelect = highlightInsteadOfSelect
     }
 
+    static func asksForNewLine(_ event: PlatformInputEvent) -> Bool { !event.modifiers.intersection([.shift, .option]).isEmpty }
+
     private func navKey(_ name: String) -> Bool { loomHost?.navKey(name) ?? false }
 
     private func installWindowHandlers() {
@@ -147,12 +149,12 @@ public final class InputContextHelper {
         window.set(.Return, nil, with: self, priority: .modal) { [weak self] event in
             guard let self else { return .invokeNext }
             if self.isHostedByChatComposer, ChatSilentSendShortcut.matches(event) { return .rejected }
+            if Self.asksForNewLine(event) { return .rejected }
             if self.context.isInGlobalSearch || !self.isPresented { return .rejected }
             return self.navKey("return") ? .invoked : .rejected
         }
 
-        let commands: [(KeyboardKey, String, KeyHandlerResult)] = [(.Tab, "tab", .invokeNext), (.Escape, "escape", .rejected)]
-        for (key, name, fallback) in commands {
+        for (key, name, fallback) in [(KeyboardKey.Tab, "tab", highlightInsteadOfSelect ? KeyHandlerResult.rejected : .invokeNext), (.Escape, "escape", .rejected)] {
             window.set(key, nil, with: self, priority: .modal) { [weak self] _ in
                 guard let self, self.isPresented else { return fallback }
                 return self.navKey(name) ? .invoked : fallback

@@ -248,7 +248,7 @@ final class CommunityHost: LoomBoundLibrary, LoomPageBackend {
                 "botHasWebApp": botWebApp.map(Value.bool) ?? .null, "addressName": .optionalString(peer.addressName),
                 "canViewHistory": .bool(link.canViewHistory), "visible": link.visible.map(Value.bool) ?? .null,
                 "members": .optionalInt(data.memberCounts[peer.id]), "preview": best.map {
-                    chatListPreviewText(context: context, for: $0, messagesCount: messages.count, renderedPeer: EngineRenderedPeer(peer: peer)).trimmed().loomModel(icons: true)
+                    chatListPreviewText(context: context, for: $0, album: messages, renderedPeer: EngineRenderedPeer(peer: peer)).trimmed().loomModel(icons: true)
                 } ?? .null,
                 "timestamp": .optionalInt(timestamp), "date": .optionalString(date),
                 "unread": .optionalInt(preview?.readCounters.count), "markedUnread": preview.map { .bool($0.readCounters.markedUnread) } ?? .null,
@@ -285,25 +285,15 @@ final class CommunityHost: LoomBoundLibrary, LoomPageBackend {
     }
 
     private func save(_ title: String?, _ adminsOnly: Bool?, _ call: LoomCall) {
-        let engine = context.engine, id = id
-        let signal = engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: id)) |> mapToSignal { peer -> Signal<Bool, NoError> in
-            guard case let .community(community)? = peer else { return .single(false) }
-            let titleResult: Signal<Bool, NoError> = if let title, title != community.title {
-                ((engine.peers.updatePeerTitle(peerId: id, title: title) |> mapToSignal { _ in Signal<Bool, UpdatePeerTitleError>.complete() } |> then(.single(true))) |> `catch` { _ in .single(false) })
-            } else { .single(true) }
-            return titleResult |> mapToSignal { success -> Signal<Bool, NoError> in
-                guard success, let adminsOnly else { return .single(success) }
-                var flags = community.defaultBannedRights?.flags ?? []
-                if adminsOnly { flags.insert(.banManageLinkedPeers) } else { flags.remove(.banManageLinkedPeers) }
-                let rights = TelegramChatBannedRights(flags: flags, untilDate: community.defaultBannedRights?.untilDate ?? Int32.max)
-                let confirmed = engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: id)) |> map { updated in
-                    guard case let .community(value)? = updated else { return false }
-                    return (value.defaultBannedRights?.flags.contains(.banManageLinkedPeers) == true) == adminsOnly
-                }
-                return (engine.peers.updateDefaultChannelMemberBannedRights(peerId: id, rights: rights) |> map { (_: Never) -> Bool in }) |> then(confirmed)
-            }
+        let signal = context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: id)) |> castError(Void.self) |> mapToSignal { [context, id] peer -> Signal<Never, Void> in
+            guard case let .community(community)? = peer else { return .fail(()) }
+            let renamed = title.flatMap { $0 == community.title ? nil : context.engine.peers.updatePeerTitle(peerId: id, title: $0) |> ignoreValues |> mapError { _ in } } ?? .complete()
+            guard let adminsOnly else { return renamed }
+            var flags = community.defaultBannedRights?.flags ?? []
+            if adminsOnly { flags.insert(.banManageLinkedPeers) } else { flags.remove(.banManageLinkedPeers) }
+            return renamed |> then(context.setDefaultRights(.init(flags: flags, untilDate: community.defaultBannedRights?.untilDate ?? Int32.max), in: id))
         }
-        call.onCancel((signal |> deliverOnMainQueue).start(next: { ok in if ok { call.reply() } else { call.fail("failed") } }).dispose)
+        call.onCancel((signal |> deliverOnMainQueue).start(error: { call.fail("failed") }, completed: { call.reply() }).dispose)
     }
 
     private func pickChat(_ title: String, _ event: String, _ call: LoomCall) {

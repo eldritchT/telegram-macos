@@ -78,72 +78,43 @@ public enum Sender {
     }
 
     public static func textMessageCount(_ state: ChatTextInputState) -> Int {
-        let text = preparedText(state).inputText
-        return text.isEmpty ? 0 : cut_long_message(text, 4096).count
+        let input = preparedText(state)
+        if input.inputText.utf16.count <= 4096 { return input.inputText.isEmpty ? 0 : 1 }
+        return outgoingParts(input).lazy.filter { !$0.inputText.isEmpty }.count
     }
 
-    public static func enqueue(input:ChatTextInputState, context: any AccountContextProtocol, peerId:PeerId, replyId:EngineMessageReplySubject?, threadId: Int64?, replyStoryId: StoryId? = nil, disablePreview:Bool = false, linkBelowMessage: Bool = false, largeMedia: Bool? = nil, silent: Bool = false, atDate:Date? = nil, repeatPeriod: Int32? = nil, sendAsPeerId: PeerId? = nil, mediaPreview: TelegramMediaWebpage? = nil, emptyHandler:(()->Void)? = nil, customChatContents: ChatCustomContentsProtocol? = nil, messageEffect: AvailableMessageEffects.MessageEffect? = nil, sendPaidMessageStars: StarsAmount? = nil, suggestPost: ChatInterfaceState.ChannelSuggestPost? = nil, ephemeralBotPeerId: PeerId? = nil, observedResult: ((Int, [MessageId?]) -> Void)? = nil) -> Signal<[MessageId?],NoError> {
+    public static func enqueue(input:ChatTextInputState, context: any AccountContextProtocol, peerId:PeerId, replyId:EngineMessageReplySubject?, threadId: Int64?, replyStoryId: StoryId? = nil, disablePreview:Bool = false, linkBelowMessage: Bool = false, largeMedia: Bool? = nil, silent: Bool = false, atDate:Date? = nil, repeatPeriod: Int32? = nil, mediaPreview: TelegramMediaWebpage? = nil, emptyHandler:(()->Void)? = nil, customChatContents: ChatCustomContentsProtocol? = nil, messageEffect: AvailableMessageEffects.MessageEffect? = nil, sendPaidMessageStars: StarsAmount? = nil, suggestPost: ChatInterfaceState.ChannelSuggestPost? = nil, ephemeralBotPeerId: PeerId? = nil, observedResult: ((Int, [MessageId?]) -> Void)? = nil) -> Signal<[MessageId?],NoError> {
         let dynamicEmojiOrder = context.stickerSettings.dynamicPackOrder
         let emojiText = input.inputText.fixed
         var input = preparedText(input)
         var mediaReference: AnyMediaReference? = nil
-        
-        
         if context.appConfiguration.diceEmojis?.contains(input.inputText) == true, peerId.namespace != Namespaces.Peer.SecretChat {
             mediaReference = AnyMediaReference.standalone(media: TelegramMediaDice(emoji: input.inputText, value: nil))
             input = ChatTextInputState(inputText: "")
         }
-        
-        if let media = mediaPreview, !disablePreview {
-            mediaReference = AnyMediaReference.standalone(media: media)
-        }
-        
-        
-        
-        
-        
-        
+        if let media = mediaPreview, !disablePreview { mediaReference = AnyMediaReference.standalone(media: media) }
 
-        let mapped = outgoingParts(input).compactMap { subState -> EnqueueMessage? in
-            
-
-            var attributes: [MessageAttribute] = [textEntities(for: subState, peerId: peerId)] + deliveryAttributes(peerId, silent: silent, atDate: atDate, repeatPeriod: repeatPeriod, sendAsPeerId: sendAsPeerId, paidStars: sendPaidMessageStars)
-            if let attr = suggestPost?.attribute {
-                attributes.append(attr)
-            }
+        let parts = outgoingParts(input), linked = parts.firstIndex { $0.messageTextEntities([.Url]).contains { if case .TextUrl = $0.type { true } else { $0.type == .Url } } } ?? 0
+        let mapped = parts.enumerated().compactMap { index, subState -> EnqueueMessage? in
+            let mediaReference = index == linked ? mediaReference : nil
+            guard !subState.inputText.isEmpty || mediaReference != nil else { return nil }
+            var attributes: [MessageAttribute] = [textEntities(for: subState, peerId: peerId)] + deliveryAttributes(peerId, silent: silent, atDate: atDate, repeatPeriod: repeatPeriod, effect: messageEffect, suggestPost: suggestPost, paidStars: sendPaidMessageStars)
             if disablePreview {
                 attributes.append(OutgoingContentInfoMessageAttribute(flags: [.disableLinkPreviews]))
             }
-            if let messageEffect {
-                attributes.append(EffectMessageAttribute(id: messageEffect.id))
-            }
             attributes.append(WebpagePreviewMessageAttribute(leadingPreview: !linkBelowMessage, forceLargeMedia: largeMedia, isManuallyAdded: false, isSafe: true))
-
-            
-           
-            if !subState.inputText.isEmpty || mediaReference != nil {
-                return .message(text: subState.inputText, attributes: attributes, inlineStickers: subState.inlineMedia, mediaReference: mediaReference, threadId: threadId, replyToMessageId: replyId, replyToStoryId: replyStoryId, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: dynamicEmojiOrder ? subState.upstairCollections : [])
-            } else {
-                return nil
-            }
+            return .message(text: subState.inputText, attributes: attributes, inlineStickers: subState.inlineMedia, mediaReference: mediaReference, threadId: threadId, replyToMessageId: replyId, replyToStoryId: replyStoryId, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: dynamicEmojiOrder ? subState.upstairCollections : [])
         }
-        
+
         func observe(_ signal: Signal<[MessageId?], NoError>) -> Signal<[MessageId?], NoError> {
-            guard let observedResult else { return signal }
-            let expectedCount = mapped.count
-            return signal |> map { ids in
-                observedResult(expectedCount, ids)
-                return ids
-            }
+            signal |> beforeNext { observedResult?(mapped.count, $0) }
         }
 
         if let customChatContents {
             return observe(customChatContents.enqueueMessages(messages: mapped))
         }
         guard !mapped.isEmpty else {
-            DispatchQueue.main.async {
-                emptyHandler?()
-            }
+            DispatchQueue.main.async { emptyHandler?() }
             return .complete()
         }
 
@@ -161,7 +132,7 @@ public enum Sender {
             preparedMessages = .single(mapped)
         }
         return observe(preparedMessages |> mapToSignal { messages in
-            return enqueueMessages(account: context.account, peerId: peerId, messages: messages)
+            return enqueue(messages: messages, context: context, peerId: peerId)
         } |> mapToSignal { value in
             let emojis = emojiText.recentEmojiCandidates
             var saves: [Signal<Void, NoError>] = []
@@ -176,9 +147,12 @@ public enum Sender {
         } |> deliverOnMainQueue)
     }
 
-    public static func enqueue(message:EnqueueMessage, context: any AccountContextProtocol, peerId:PeerId) ->Signal<[MessageId?],NoError> {
-        return  enqueueMessages(account: context.account, peerId: peerId, messages: [message])
-            |> deliverOnMainQueue
+    public static func enqueue(messages: [EnqueueMessage], context: any AccountContextProtocol, peerId: PeerId, customChatContents: ChatCustomContentsProtocol? = nil) -> Signal<[MessageId?], NoError> {
+        if let customChatContents { return customChatContents.enqueueMessages(messages: messages) }
+        return Signal<Void, NoError>.single(()) |> deliverOnMainQueue |> mapToSignal {
+            PendingChatRemovals.get(context).clearBeforeSending(to: peerId)
+            return context.account.postbox.transaction { ($0.getPeerCachedData(peerId: peerId) as? CachedChannelData)?.sendAsPeerId.map { [SendAsMessageAttribute(peerId: $0)] } ?? [] }
+        } |> mapToSignal { sendAs in enqueueMessages(account: context.account, peerId: peerId, messages: messages.map { $0.withUpdatedAttributes { $0 + sendAs } }) }
     }
     
     public struct PreparedImage {
@@ -238,10 +212,10 @@ public enum Sender {
                 return previewForFile(path, isSecretRelated: isSecretRelated, account: account)
             }
 
-            func file(mimeType: String, resource: TelegramMediaResource, previews: [TelegramMediaImageRepresentation], attributes: [TelegramMediaFileAttribute], videoCover: TelegramMediaImage? = nil) -> TelegramMediaFile {
+            func file(mimeType: String, resource: TelegramMediaResource, previews: [TelegramMediaImageRepresentation], attributes: [TelegramMediaFileAttribute], videoCover: TelegramMediaImage? = nil, size: Int64? = nil) -> TelegramMediaFile {
                 return TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.LocalFile, id: randomId), partialReference: nil,
                                          resource: resource, previewRepresentations: previews, videoThumbnails: [], videoCover: videoCover,
-                                         immediateThumbnailData: nil, mimeType: mimeType, size: nil, attributes: attributes, alternativeRepresentations: [])
+                                         immediateThumbnailData: nil, mimeType: mimeType, size: size, attributes: attributes, alternativeRepresentations: [])
             }
 
             func fileMedia(isMedia: Bool) -> TelegramMediaFile {
@@ -308,7 +282,8 @@ public enum Sender {
                         videoCover = nil
                         resource = LocalFileGifMediaResource(randomId: randomId, path: path)
                     }
-                    media = file(mimeType: "video/mp4", resource: resource, previews: previews(path), attributes: attributes, videoCover: videoCover)
+                    let pictures = previews(path)
+                    media = file(mimeType: "video/mp4", resource: resource, previews: pictures, attributes: attributes, videoCover: videoCover, size: pictures.isEmpty ? fileSize(source) : nil)
                 } else {
                     media = fileMedia(isMedia: !mimeType.hasPrefix("video"))
                 }
@@ -382,67 +357,31 @@ public enum Sender {
         return attrs
     }
     
-    public static func forwardMessages(messageIds:[MessageId], context: any AccountContextProtocol, peerId:PeerId, threadId: Int64?, hideNames: Bool = false, hideCaptions: Bool = false, silent: Bool = false, atDate: Date? = nil, repeatPeriod: Int32? = nil, sendAsPeerId: PeerId? = nil, sendPaidMessageStars: StarsAmount? = nil) -> Signal<[MessageId?], NoError> {
-        
-        var fwdMessages:[EnqueueMessage] = []
-        
-        let sorted = messageIds.sorted(by: >)
-        
-        var attributes = deliveryAttributes(peerId, silent: silent, atDate: atDate, repeatPeriod: repeatPeriod, sendAsPeerId: sendAsPeerId, paidStars: sendPaidMessageStars)
+    public static func forwardMessages(messageIds:[MessageId], context: any AccountContextProtocol, peerId:PeerId, threadId: Int64?, hideNames: Bool = false, hideCaptions: Bool = false, silent: Bool = false, atDate: Date? = nil, repeatPeriod: Int32? = nil, sendPaidMessageStars: StarsAmount? = nil) -> Signal<[MessageId?], NoError> {
+        var attributes = deliveryAttributes(peerId, silent: silent, atDate: atDate, repeatPeriod: repeatPeriod, paidStars: sendPaidMessageStars)
         if hideNames || hideCaptions {
             attributes.append(ForwardOptionsMessageAttribute(hideNames: hideNames || hideCaptions, hideCaptions: hideCaptions))
         }
-        
-        let threadId: Int64? = threadId
-
-        for msgId in sorted {
-            fwdMessages.append(EnqueueMessage.forward(source: msgId, threadId: threadId, grouping: messageIds.count > 1 ? .auto : .none, attributes: attributes, correlationId: nil))
-        }
-        return enqueueMessages(account: context.account, peerId: peerId, messages: fwdMessages.reversed())
+        let messages = messageIds.sorted().map { EnqueueMessage.forward(source: $0, threadId: threadId, grouping: messageIds.count > 1 ? .auto : .none, attributes: attributes, correlationId: nil) }
+        return enqueue(messages: messages, context: context, peerId: peerId)
     }
     
-    public static func shareContact(context: any AccountContextProtocol, peerId:PeerId, media:Media, replyId: EngineMessageReplySubject?, threadId: Int64?, sendAsPeerId: PeerId? = nil, sendPaidMessageStars: StarsAmount? = nil) -> Signal<[MessageId?], NoError>  {
-        let attributes = deliveryAttributes(peerId, sendAsPeerId: sendAsPeerId, paidStars: sendPaidMessageStars)
-        return enqueueMessages(account: context.account, peerId: peerId, messages: [EnqueueMessage.message(text: "", attributes: attributes, inlineStickers: [:], mediaReference: AnyMediaReference.standalone(media: media), threadId: threadId, replyToMessageId: replyId, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])])
+    public static func shareContact(context: any AccountContextProtocol, peerId:PeerId, media:Media, replyId: EngineMessageReplySubject?, threadId: Int64?, sendPaidMessageStars: StarsAmount? = nil) -> Signal<[MessageId?], NoError>  {
+        let attributes = deliveryAttributes(peerId, paidStars: sendPaidMessageStars)
+        return enqueue(messages: [EnqueueMessage.message(text: "", attributes: attributes, inlineStickers: [:], mediaReference: AnyMediaReference.standalone(media: media), threadId: threadId, replyToMessageId: replyId, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])], context: context, peerId: peerId)
     }
     
-    public static func enqueue(media:[MediaSenderContainer], context: any AccountContextProtocol, peerId:PeerId, replyId: EngineMessageReplySubject?, threadId: Int64?, replyStoryId: StoryId? = nil, silent: Bool = false, atDate:Date? = nil, repeatPeriod: Int32? = nil, sendAsPeerId:PeerId? = nil, query: String? = nil, isSpoiler: Bool = false, customChatContents: ChatCustomContentsProtocol? = nil, messageEffect: AvailableMessageEffects.MessageEffect? = nil, leadingText: Bool = false, sendPaidMessageStars: StarsAmount? = nil) ->Signal<[MessageId?], NoError> {
-        var senders:[Signal<[MessageId?], NoError>] = []
-        
-        
-       
-        
-        for path in media {
-            
-            var attributes = deliveryAttributes(peerId, silent: silent, atDate: atDate, repeatPeriod: repeatPeriod, sendAsPeerId: sendAsPeerId, query: query, paidStars: sendPaidMessageStars)
-            
-            if isSpoiler {
-                attributes.append(MediaSpoilerMessageAttribute())
+    public static func enqueue(media:[MediaSenderContainer], context: any AccountContextProtocol, peerId:PeerId, replyId: EngineMessageReplySubject?, threadId: Int64?, replyStoryId: StoryId? = nil, silent: Bool = false, atDate:Date? = nil, repeatPeriod: Int32? = nil, query: String? = nil, isSpoiler: Bool = false, customChatContents: ChatCustomContentsProtocol? = nil, messageEffect: AvailableMessageEffects.MessageEffect? = nil, leadingText: Bool = false, sendPaidMessageStars: StarsAmount? = nil) ->Signal<[MessageId?], NoError> {
+        let senders = media.map { path in
+            var attributes = deliveryAttributes(peerId, silent: silent, atDate: atDate, repeatPeriod: repeatPeriod, query: query, effect: messageEffect, paidStars: sendPaidMessageStars)
+            if isSpoiler { attributes.append(MediaSpoilerMessageAttribute()) }
+            if leadingText { attributes.append(InvertMediaMessageAttribute()) }
+            if path.isOneTime { attributes.append(AutoremoveTimeoutMessageAttribute(timeout: viewOnceTimeout, countdownBeginTime: 0)) }
+            return generateMedia(for: path, account: context.account, isSecretRelated: peerId.namespace == Namespaces.Peer.SecretChat) |> mapToSignal { [attributes] media, caption -> Signal<[MessageId?], NoError> in
+                let message = EnqueueMessage.message(text: caption, attributes: attributes, inlineStickers: [:], mediaReference: AnyMediaReference.standalone(media: media), threadId: threadId, replyToMessageId: replyId, replyToStoryId: replyStoryId, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])
+                return enqueue(messages: [message], context: context, peerId: peerId, customChatContents: customChatContents)
             }
-            
-            if leadingText {
-                attributes.append(InvertMediaMessageAttribute())
-            }
-
-            
-            if path.isOneTime {
-                attributes.append(AutoremoveTimeoutMessageAttribute(timeout: viewOnceTimeout, countdownBeginTime: 0))
-            }
-            
-            if let messageEffect {
-                attributes.append(EffectMessageAttribute(id: messageEffect.id))
-            }
-            
-            senders.append(generateMedia(for: path, account: context.account, isSecretRelated: peerId.namespace == Namespaces.Peer.SecretChat) |> mapToSignal { media, caption -> Signal< [MessageId?], NoError> in
-                let message = EnqueueMessage.message(text: caption, attributes:attributes, inlineStickers: [:], mediaReference: AnyMediaReference.standalone(media: media), threadId: threadId, replyToMessageId: replyId, replyToStoryId: replyStoryId, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])
-                if let customChatContents  {
-                    return customChatContents.enqueueMessages(messages: [message])
-                } else {
-                    return enqueueMessages(account: context.account, peerId: peerId, messages: [message])
-                }
-            })
         }
-        
         return combineLatest(senders) |> deliverOnMainQueue |> map { $0.flatMap { $0 } } |> take(1)
     }
 
@@ -460,21 +399,15 @@ public enum Sender {
         return false
     }
 
-    public static func enqueue(media:[Media], caption: ChatTextInputState, context: any AccountContextProtocol, peerId:PeerId, replyId:EngineMessageReplySubject?, threadId: Int64?, replyStoryId: StoryId? = nil, isCollage: Bool = false, additionText: ChatTextInputState? = nil, silent: Bool = false, atDate: Date? = nil, repeatPeriod: Int32? = nil, sendAsPeerId: PeerId? = nil, query: String? = nil, collectionId: ItemCollectionId? = nil, isSpoiler: Bool = false, customChatContents: ChatCustomContentsProtocol? = nil, messageEffect: AvailableMessageEffects.MessageEffect? = nil, leadingText: Bool = false, sendPaidMessageStars: StarsAmount? = nil, suggestPost: ChatInterfaceState.ChannelSuggestPost? = nil, spoilerIndices: Set<Int> = [], observedResult: ((Int, [MessageId?]) -> Void)? = nil) ->Signal<[MessageId?],NoError> {
+    public static func enqueue(media:[Media], caption: ChatTextInputState, context: any AccountContextProtocol, peerId:PeerId, replyId:EngineMessageReplySubject?, threadId: Int64?, replyStoryId: StoryId? = nil, isCollage: Bool = false, additionText: ChatTextInputState? = nil, silent: Bool = false, atDate: Date? = nil, repeatPeriod: Int32? = nil, query: String? = nil, collectionId: ItemCollectionId? = nil, isSpoiler: Bool = false, customChatContents: ChatCustomContentsProtocol? = nil, messageEffect: AvailableMessageEffects.MessageEffect? = nil, leadingText: Bool = false, sendPaidMessageStars: StarsAmount? = nil, suggestPost: ChatInterfaceState.ChannelSuggestPost? = nil, spoilerIndices: Set<Int> = [], observedResult: ((Int, [MessageId?]) -> Void)? = nil) ->Signal<[MessageId?],NoError> {
         
         let dynamicEmojiOrder: Bool = context.stickerSettings.dynamicPackOrder
         
         
-        var attributes: [MessageAttribute] = [textEntities(for: caption, peerId: peerId)] + deliveryAttributes(peerId, silent: silent, atDate: atDate, repeatPeriod: repeatPeriod, sendAsPeerId: sendAsPeerId, query: query, paidStars: sendPaidMessageStars)
+        var attributes: [MessageAttribute] = [textEntities(for: caption, peerId: peerId)] + deliveryAttributes(peerId, silent: silent, atDate: atDate, repeatPeriod: repeatPeriod, query: query, effect: messageEffect, suggestPost: suggestPost, paidStars: sendPaidMessageStars)
         let caption = Atomic(value: caption)
         if isSpoiler {
             attributes.append(MediaSpoilerMessageAttribute())
-        }
-        if let messageEffect {
-            attributes.append(EffectMessageAttribute(id: messageEffect.id))
-        }
-        if let attr = suggestPost?.attribute {
-            attributes.append(attr)
         }
         if leadingText {
             attributes.append(InvertMediaMessageAttribute())
@@ -507,19 +440,13 @@ public enum Sender {
             }
             let mapped = outgoingParts(input).map { subState -> EnqueueMessage in
 
-                let attributes: [MessageAttribute] = [textEntities(for: subState, peerId: peerId)] + deliveryAttributes(peerId, silent: silent, atDate: atDate, repeatPeriod: repeatPeriod, sendAsPeerId: sendAsPeerId, paidStars: sendPaidMessageStars)
+                let attributes: [MessageAttribute] = [textEntities(for: subState, peerId: peerId)] + deliveryAttributes(peerId, silent: silent, atDate: atDate, repeatPeriod: repeatPeriod, paidStars: sendPaidMessageStars)
                 return EnqueueMessage.message(text: subState.inputText, attributes: attributes, inlineStickers: subState.inlineMedia, mediaReference: nil, threadId: threadId, replyToMessageId: replyId, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: dynamicEmojiOrder ? subState.upstairCollections : [])
             }
             messages.insert(contentsOf: mapped, at: 0)
         }
         let expectedCount = messages.count
-        let signal: Signal<[MessageId?], NoError>
-        if let customChatContents {
-            signal = customChatContents.enqueueMessages(messages: messages)
-        } else {
-            signal = enqueueMessages(account: context.account, peerId: peerId, messages: messages)
-        }
-        return signal |> deliverOnMainQueue |> take(1) |> map { ids in
+        return enqueue(messages: messages, context: context, peerId: peerId, customChatContents: customChatContents) |> deliverOnMainQueue |> take(1) |> map { ids in
             observedResult?(expectedCount, ids)
             return ids
         }
@@ -530,7 +457,7 @@ public enum Sender {
         return TextEntitiesMessageAttribute(entities: state.messageTextEntities(parsing, extractDates: peerId.namespace == Namespaces.Peer.CloudUser))
     }
 
-    public static func deliveryAttributes(_ peerId: PeerId, silent: Bool = false, atDate: Date? = nil, repeatPeriod: Int32? = nil, sendAsPeerId: PeerId? = nil, query: String? = nil, paidStars: StarsAmount?) -> [MessageAttribute] {
+    public static func deliveryAttributes(_ peerId: PeerId, silent: Bool = false, atDate: Date? = nil, repeatPeriod: Int32? = nil, query: String? = nil, effect: AvailableMessageEffects.MessageEffect? = nil, suggestPost: ChatInterfaceState.ChannelSuggestPost? = nil, paidStars: StarsAmount?) -> [MessageAttribute] {
         var attributes: [MessageAttribute] = []
         if FastSettings.isChannelMessagesMuted(peerId) || silent {
             attributes.append(NotificationInfoMessageAttribute(flags: [.muted]))
@@ -538,11 +465,14 @@ public enum Sender {
         if let atDate {
             attributes.append(OutgoingScheduleInfoMessageAttribute(scheduleTime: Int32(min(atDate.timeIntervalSince1970, Double(scheduleWhenOnlineTimestamp))), repeatPeriod: repeatPeriod))
         }
-        if let sendAsPeerId {
-            attributes.append(SendAsMessageAttribute(peerId: sendAsPeerId))
-        }
         if let query, !query.isEmpty {
             attributes.append(EmojiSearchQueryMessageAttribute(query: query))
+        }
+        if let effect {
+            attributes.append(EffectMessageAttribute(id: effect.id))
+        }
+        if let suggestion = suggestPost?.attribute {
+            attributes.append(suggestion)
         }
         if let paidStars {
             attributes.append(PaidStarsMessageAttribute(stars: paidStars, postponeSending: false))

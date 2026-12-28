@@ -232,8 +232,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
             guard markupSource.supported else { return nil }
             chrome.markup = markupSource.source
         }
-        let marks = isNewsPreview ? nil : ChatCompactChrome.Stamp([message], channel: chrome.channel, interaction: interaction, look: statusLook,
-                                                                  effect: !isList && entry.additionalData.messageEffect != nil)
+        let marks = isNewsPreview ? nil : ChatCompactChrome.Stamp([message], entry: entry, channel: chrome.channel, interaction: interaction, look: statusLook)
         if !typingDraft { self.chrome.marks = marks }
         if typingDraft, marks?.isPinned == true || marks?.paid != nil || chrome.channel != nil || entry.additionalData.messageEffect != nil || delivery.failed || delivery.sending { return nil }
         var read = isRead
@@ -543,7 +542,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
 
     private var fullDateFacts: ChatMessageFullDate? {
         guard let message, dateText != nil else { return nil }
-        return ChatMessageFullDate(message, timeDifference: context.timeDifference, signature: chrome.channel?.signatureName, editDate: edit?.date)
+        return ChatMessageFullDate(message, timeDifference: context.timeDifference, untilOnline: .replacesTime, signature: chrome.channel?.signatureName, editDate: edit?.date)
     }
 
     var fullDate: String? { fullDateFacts?.text }
@@ -910,7 +909,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
 
     private func right(date: CGSize?) -> ChatCompactRowGeometry.Right {
         ChatCompactRowGeometry.Right(date: date, state: stateIcon?.backingSize, read: readIcon?.backingSize, sending: sending && !isFailed,
-                                     failed: isFailed ? statusLook.icon("failedIcon")?.backingSize : nil, effect: historyMessageEffect != nil, hidesDate: hidesTimestamp)
+                                     failed: isFailed ? statusLook.icon("failedIcon")?.backingSize : nil, hidesDate: hidesTimestamp)
     }
 
     private func bodyInteractions() -> TextViewInteractions {
@@ -1420,7 +1419,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
             return nil
         }
         let bodyFrame = bodyText.map { CGRect(origin: $0.origin, size: $0.drawingSize) } ?? CGRect(origin: origin, size: .zero)
-        guard bodyText == nil || ChatLoomTextBubble.valid(bodyFrame), let right = geometry.rightFrames ?? (typingDraft ? ChatCompactRowGeometry.RightFrames(width: 0) : nil), date == nil || right.date != nil else { return nil }
+        guard bodyText == nil || ChatLoomTextBubble.valid(bodyFrame), let right = geometry.rightFrames ?? (typingDraft ? .empty : nil), date == nil || right.date != nil else { return nil }
         let timeFrame = right.date?.offsetBy(dx: stamp.minX, dy: stamp.minY)
         guard timeFrame.map({ ChatLoomTextBubble.valid($0) }) ?? true else { return nil }
         func check(_ image: LoomPixelImage?, _ rect: CGRect?) -> ChatLoomTextBubble.Check? {
@@ -1432,8 +1431,8 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
         guard state.map({ ChatLoomTextBubble.valid($0.frame) }) ?? true, read.map({ ChatLoomTextBubble.valid($0.frame) }) ?? true else { return nil }
         var chrome = ChatLoomDrawnRowChrome(families: chatInteraction.peerId.namespace == Namespaces.Peer.SecretChat ? [.secret] : [], account: context.account, stamp: stamp)
         let delivery = ChatCompactChrome.Delivery.make(right, stamp: stamp, look: statusLook)
-        guard right.sending == nil || delivery?.clock.map({ ChatLoomDrawnRowChrome.valid($0.frame) }) == true,
-              right.failed == nil || delivery?.failed.map({ ChatLoomDrawnRowChrome.valid($0.frame) }) == true else { return nil }
+        guard right.sending == nil || delivery?.clock.map({ ChatLoomDrawnChrome.valid($0.frame) }) == true,
+              right.failed == nil || delivery?.failed.map({ ChatLoomDrawnChrome.valid($0.frame) }) == true else { return nil }
         delivery?.append(to: &chrome)
         if let visibilityBadge, let frame = geometry.visibilityBadgeFrame {
             visibilityBadge.add(frame: frame, to: &chrome)
@@ -1442,18 +1441,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
             let rect = ChatRowGeometry.avatarFrame(leftInset: leftInset, rowHeight: geometry.height, isBubbled: true)
             guard ChatCompactChrome.addFilledAvatar(.init(peer: peer, message: message, frame: rect), to: &chrome) else { return nil }
         }
-        if let effect = historyMessageEffect, let slot = right.effect {
-            let rect = slot.offsetBy(dx: stamp.minX, dy: stamp.minY)
-            guard ChatLoomTextBubble.valid(rect) else { return nil }
-            if !chrome.addEffectBadge(effect, row: self, frame: rect) {
-                let layout = TelegramTextLayout(LoomCoreTextBackend.Label(effect.emoticon, font: .normal(10)))
-                let box = rect.offsetBy(dx: -1, dy: 0)
-                let inner = CGRect(origin: .zero, size: box.size).focus(layout.layoutSize)
-                let origin = CGPoint(x: box.minX + inner.minX, y: box.minY + inner.minY)
-                chrome.parts.append(.init(suffix: "ce", text: .init(layout, drawingSize: layout.layoutSize, origin: origin), region: .effect))
-            }
-            chrome.families.insert(.effects)
-        }
+        self.chrome.marks?.appendEffect(to: &chrome, row: self, at: stamp)
         if isList {
             chrome.families.insert(.listMode)
             if (listHeader != nil && !chatInteraction.assistantLayout) || verifyCodeAvatar {

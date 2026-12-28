@@ -36,6 +36,7 @@ state openEditor = false
 state sent = false
 state closing = false
 state pendingSend = nil
+state beforeArchive = nil
 state dropCount = nil
 state dropTargeted = false
 
@@ -66,7 +67,7 @@ state session = [
     "canCancelRender": false,
     "pendingRenderSend": false,
     "captionLength": 0,
-    "captionDirty": false,
+    "hasChanges": false,
     "composerHeight": 40,
     "hasEmojiPicker": false,
     "peerTitle": "",
@@ -105,7 +106,7 @@ func effectiveSort() = session.mode == "media" && session.captionAbove ? "up" : 
 func eligibleAttachments() = session.spoilerAttachments ?? []
 func spoilerItem(id) = first(filter(eligibleAttachments(), item => item.id == id))
 func sessionCanReorderRows() = count(session.rows) > 1 && count(session.rows) == session.totalCount && !(session.mode == "media" && session.isCollage)
-func sessionCanCollage() = canCollageState(session.isAppFile, session.mode, session.urlsCanCollage, session.mediaOnlyOptions)
+func sessionCanCollage(mode) = canCollageState(session.isAppFile, mode, session.urlsCanCollage, session.mediaOnlyOptions)
 func sessionCanSpoiler() = canSpoilerState(session.isAppFile, session.canMedia, session.mode, session.isSecretChat, session.payAmount != nil, count(eligibleAttachments()))
 func sessionIsSpoiler() = isSpoilerState(count(eligibleAttachments()), count(filter(eligibleAttachments(), item => item.spoiler)))
 func sessionCanHaveCaption() = canHaveCaptionState(session.isAppFile, session.mediaCount, session.firstCanHaveCaption, session.isCollage)
@@ -114,7 +115,8 @@ func sessionHasVideoCover() = hasVideoCoverState(session.isAppFile, session.tota
 func sessionCanMakePaid() = canMakePaidState(session.isChannel, session.paidMediaAllowed)
 func sessionCanUseSendMenu() = canUseSendMenuState(session.hasPeer, session.slowModeLocked, session.isNormalState)
 func sessionCanSendSilent() = canSendSilentState(session.hasPeer, session.isSelfChat)
-func sessionHasMessageEffectsPanel() = hasMessageEffectsPanelState(session.isUserPeer, session.isSelfChat)
+func sessionHasMessageEffectsPanel() = !session.isAppFile && hasMessageEffectsPanelState(session.isUserPeer, session.isSelfChat)
+func sessionEffectId() = session.isAppFile ? "" : (session.effectId ?? "")
 func sessionSendsSeparateComment() = !sessionCanHaveCaption() && !session.isCollage && session.mediaCount > 0 && session.captionLength > 0
 func sessionMessageCount() = session.mediaCount + (sessionSendsSeparateComment() ? (session.paidCommentParts ?? 1) : 0)
 func sessionPaidMessageStars() = paidStarsTotal(session.paidMessageStarsPerItem, sessionMessageCount())
@@ -125,7 +127,7 @@ func paymentConfirmationText(messages, stars) {
 }
 func sessionSinglePhoto() = isSinglePhotoState(session.chatComposer, session.mode, session.totalCount, count(session.rows), session.firstIsImage)
 
-func offerGrouping() = mediaSendDialog == 1 && session.totalCount > 1 && !session.slowModeActive && sessionCanCollage()
+func offerGrouping() = mediaSendDialog == 1 && session.totalCount > 1 && !session.slowModeActive && sessionCanCollage(session.mode)
 func offerDocument() = mediaSendDialog == 1 && session.canMedia == true && !session.isAppFile && session.mode != "archive" && session.payAmount == nil && (!session.slowModeActive || session.totalCount == 1)
 func showEditHint() = mediaSendDialog == 1 && session.mode == "media" && session.totalCount == 1 && session.firstIsImage == true
 func dialogControlsHeight() = (showEditHint() ? 32 : 0) + (offerGrouping() ? 42 : 0) + (offerDocument() ? 42 : 0)
@@ -157,7 +159,7 @@ func mediaOptionSection() {
 func optionMenuItems() = (session.canMedia ? [["id": "media", "title": l10n("PreviewSender.SendAsMedia"), "icon": session.mode == "media" ? "menu_check_selected" : ""]] : [])
     + (session.payAmount == nil ? [["id": "file", "title": l10n("PreviewSender.SendAsFile"), "icon": session.mode == "file" ? "menu_check_selected" : ""]] : [])
     + (session.totalCount > 1 && session.payAmount == nil ? [["id": "archive", "title": l10n("PreviewSender.Archive"), "icon": session.mode == "archive" ? "menu_check_selected" : ""]] : [])
-    + (sessionCanCollage() && session.totalCount > 1 ? [
+    + (sessionCanCollage(session.mode) && session.totalCount > 1 ? [
         ["separator": true],
         ["id": "grouped", "title": l10n("PreviewSender.Grouped"), "icon": session.isCollage ? "menu_check_selected" : ""],
         ["id": "ungrouped", "title": l10n("PreviewSender.Ungrouped"), "icon": !session.isCollage ? "menu_check_selected" : ""]
@@ -184,7 +186,7 @@ func dialogMediaItems() = (session.mode == "media" && count(filter(session.rows,
 
 func dialogMenuItems(header) {
     let archive = header && !session.isPreparing && session.totalCount > 0 && session.payAmount == nil ? (session.mode == "archive"
-        ? [["id": session.canMedia ? "media" : "file", "title": l10n("PreviewSender.Dialog.Unpack"), "icon": "menu_unarchive"]]
+        ? [["id": session.canMedia && beforeArchive?.mode != "file" ? "media" : "file", "title": l10n("PreviewSender.Dialog.Unpack"), "icon": "menu_unarchive"]]
         : [["id": "archive", "title": l10n("PreviewSender.Dialog.Pack"), "icon": "menu_archive"]]) : []
     let send = dialogSendItems()
     let media = dialogMediaItems()
@@ -213,7 +215,7 @@ on effectLanded(id) {
 
 on change(name) {
     if name == "session" {
-        let next = session.effectId ?? ""
+        let next = sessionEffectId()
         if next != selectedEffect {
             selectedEffect = next
             flyingEffect = session.effectOrigin ? next : ""
@@ -267,11 +269,14 @@ on openOptions() {
 }
 
 on optionPicked(choice) {
-    if choice == "media" {
-        app.setAttachmentMode("media")
-    } else if choice == "file" {
-        app.setAttachmentMode("file")
-    } else if choice == "archive" {
+    if choice == "media" || choice == "file" {
+        app.setAttachmentMode(choice)
+        if beforeArchive?.grouped && sessionCanCollage(choice) {
+            app.groupAttachments(true)
+        }
+        beforeArchive = nil
+    } else if choice == "archive" && session.mode != "archive" {
+        beforeArchive = ["mode": session.mode, "grouped": session.isCollage]
         app.setAttachmentMode("archive")
     } else if choice == "grouped" || choice == "ungrouped" {
         let grouped = choice == "grouped"
@@ -456,7 +461,7 @@ on boostConfirmed() {
 on close() {
     if sent || closing {
         ui.done()
-    } else if session.captionDirty {
+    } else if session.hasChanges {
         app.confirmDraftDiscard("discardConfirmed", l10n("MediaSender.DiscardChanges.Header"), l10n("MediaSender.DiscardChanges.Text"), l10n("MediaSender.DiscardChanges.OK"))
     } else {
         closing = true
@@ -477,7 +482,7 @@ on albumMove(from, to) { app.moveAttachment(from, to) }
 on edit(key) { app.editAttachment(key) }
 on paint(key) { app.paintAttachment(key) }
 on delete(key) {
-    if session.totalCount == 1 && session.captionDirty { emit("close") }
+    if session.totalCount == 1 && session.hasChanges { emit("close") }
     else { app.deleteAttachment(key) }
 }
 
@@ -539,7 +544,7 @@ component AttachmentRow(row, source) {
         let size = singlePreviewSize(facts, width, facts.pixelHeight == nil ? app.attachmentHeight(row.key, width) : nil)
         ZStack(alignment: .topTrailing) {
             ContentCard(width: width, height: size.row, variant: .dialog) {
-                Media(source).frame(width: size.w, height: size.h)
+                Media(source).frame(width: size.w, height: size.h).id(source)
                 if facts.preview != nil {
                     PreviewRendering(preview: facts.preview).frame(width: size.w, height: size.h).aboveNatives()
                 }
@@ -577,22 +582,18 @@ component AttachmentRow(row, source) {
 ScreenFill(fill: .card) {
     ScrollView {
         VStack(spacing: 0) {
-            if sessionSinglePhoto() {
-                let row = session.rows[0]
-                AttachmentRow(row: row, source: "previewSender.photo:" + row.key)
+            if sessionCanReorderRows() {
+                for row in session.rows key row.id {
+                    AttachmentRow(row: row, source: "previewSender.row:" + row.key)
+                }.onMove {
+                    if from != to {
+                        app.reorderAttachments(from, to)
+                    }
+                }
             } else {
-                if sessionCanReorderRows() {
-                    for row in session.rows key row.id {
-                        AttachmentRow(row: row, source: "previewSender.row:" + row.key)
-                    }.onMove {
-                        if from != to {
-                            app.reorderAttachments(from, to)
-                        }
-                    }
-                } else {
-                    for row in session.rows key row.id {
-                        AttachmentRow(row: row, source: "previewSender.row:" + row.key)
-                    }
+                let prefix = sessionSinglePhoto() ? "previewSender.photo:" : "previewSender.row:"
+                for row in session.rows key row.id {
+                    AttachmentRow(row: row, source: prefix + row.key)
                 }
             }
         }.fillWidth()
@@ -608,6 +609,7 @@ ScreenFill(fill: .card) {
                     .tapOnPress()
                     .accessibility(l10n("VoiceOver.Common.More"), role: "button")
                     .onTap { emit("openOptions") }
+                    .takesFocus(false)
                     .id("actionsButton")
             }
         }.padding(leading: 28, trailing: 6).fillWidth().frame(height: 48).alignSelf(.top).id("headerBar")
@@ -617,7 +619,7 @@ ScreenFill(fill: .card) {
             HStack(spacing: 0) {
                 SheetIconButton(image: "icon.glassClose")
                     .accessibility(l10n("VoiceOver.Common.Close"), role: "button")
-                    .onTap { emit("close") }
+                    .takesFocus(false).onTap { emit("close") }
                     .id("closeButton")
                 Spacer()
                 if !session.isAppFile {
@@ -625,6 +627,7 @@ ScreenFill(fill: .card) {
                         .tapOnPress()
                         .accessibility(l10n("VoiceOver.Common.More"), role: "button")
                         .onTap { emit("openOptions") }
+                        .takesFocus(false)
                         .id("actionsButton")
                 }
             }.pixelCenter().padding(h: 10).fillWidth().frame(height: 50)
@@ -650,7 +653,7 @@ ScreenFill(fill: .card) {
                     Label(text: l10n("PreviewSender.Dialog.Group"), role: .list).lineLimit(1)
                     Spacer()
                 }.padding(top: 20).fillWidth().frame(height: 42).margin(h: 28)
-                    .onTap { emit("optionPicked", session.isCollage ? "ungrouped" : "grouped") }.id("groupAttachments")
+                    .takesFocus(false).onTap { emit("optionPicked", session.isCollage ? "ungrouped" : "grouped") }.id("groupAttachments")
             }
             if offerDocument() {
                 HStack(spacing: 12) {
@@ -658,7 +661,7 @@ ScreenFill(fill: .card) {
                     Label(text: l10n(session.totalCount == 1 ? "PreviewSender.Dialog.Document" : "PreviewSender.Dialog.Documents"), role: .list).lineLimit(1)
                     Spacer()
                 }.padding(top: 20).fillWidth().frame(height: 42).margin(h: 28)
-                    .onTap { emit("optionPicked", session.mode == "file" ? "media" : "file") }.id("sendAsDocument")
+                    .takesFocus(false).onTap { emit("optionPicked", session.mode == "file" ? "media" : "file") }.id("sendAsDocument")
             }
             if mediaSendDialog == 1 {
                 HStack(spacing: 0) {
@@ -671,14 +674,14 @@ ScreenFill(fill: .card) {
                     if session.canCancelRender {
                         ImageButton(image: "icon.chatInlineDismiss", width: 40, height: 40, scale: 1.03)
                             .accessibility(l10n("VoiceOver.Common.Cancel"), role: "button")
-                            .onTap { app.cancelMediaRender() }
+                            .takesFocus(false).onTap { app.cancelMediaRender() }
                             .animation(duration: 0.2, curve: "easeOut")
                             .id("renderCancelButton")
                     } else if session.hasEmojiPicker {
                         IconAction(variant: .emoji)
                             .accessibility(l10n("VoiceOver.Common.Emoji"), role: "button")
                             .onHover { if hovering { app.openEmojiPicker("emojiButton") } }
-                            .onTap { app.openEmojiPicker("emojiButton") }
+                            .takesFocus(false).onTap { app.openEmojiPicker("emojiButton") }
                             .animation(duration: 0.2, curve: "easeOut")
                             .id("emojiButton")
                     }
@@ -695,7 +698,7 @@ ScreenFill(fill: .card) {
                             .opacity(session.pendingRenderSend ? 0.5 : 1)
                             .margin(bottom: 4, trailing: 4)
                             .accessibility(l10n("VoiceOver.MessageContextSend"), role: "button")
-                            .onTap { emit("send", false, "", nil, "sendControl") }
+                            .takesFocus(false).onTap { emit("send", false, "", nil, "sendControl") }
                             .onMenu { emit("openSendMenu") }
                             .onLongPress { emit("openSendMenu") }
                             .animation(duration: 0.2, curve: "easeOut")
@@ -713,7 +716,7 @@ ScreenFill(fill: .card) {
                                 .opacity(session.pendingRenderSend ? 0.5 : 1)
                                 .margin(bottom: 4, trailing: 4)
                                 .accessibility(l10n("VoiceOver.MessageContextSend"), role: "button")
-                                .onTap { emit("send", false, "", nil, "sendControl") }
+                                .takesFocus(false).onTap { emit("send", false, "", nil, "sendControl") }
                                 .onMenu { emit("openSendMenu") }
                                 .onLongPress { emit("openSendMenu") }
                                 .animation(duration: 0.2, curve: "easeOut")
@@ -727,14 +730,14 @@ ScreenFill(fill: .card) {
                 HStack(spacing: 6) {
                     if session.acceptsMoreMedia == true {
                         ActionButton(title: l10n("Navigation.Add"), variant: .dialog)
-                            .onTap { app.chooseAttachments() }.id("addAttachments")
+                            .takesFocus(false).onTap { app.chooseAttachments() }.id("addAttachments")
                     }
                     Spacer()
                     ActionButton(title: l10n("Modal.Cancel"), variant: .dialog)
-                        .onTap { emit("close") }.id("closeButton")
+                        .takesFocus(false).onTap { emit("close") }.id("closeButton")
                     let stars = sessionPaidMessageStars()
                     ActionButton(title: l10n("Modal.Send") + (stars > 0 ? " ★ " + paidStarsText(stars) : ""), enabled: !session.pendingRenderSend, variant: .dialog)
-                        .onTap { emit("send", false, "", nil, "sendControl") }
+                        .takesFocus(false).onTap { emit("send", false, "", nil, "sendControl") }
                         .onMenu { emit("openSendMenu") }
                         .onLongPress { emit("openSendMenu") }
                         .id("sendButton")
@@ -743,13 +746,13 @@ ScreenFill(fill: .card) {
         }
             .animation(duration: 0.2, curve: "easeOut")
 
-        if session.effectId != "" {
+        if sessionEffectId() != "" {
             MessageEffectPreview(key: "previewSender.effect:" + session.effectId, width: 16, height: 16)
                 .opacity(flyingEffect == session.effectId ? 0 : 1)
                 .frame(width: 16, height: 16)
                 .margin(trailing: mediaSendDialog == 1 ? 10 : 18, bottom: mediaSendDialog == 1 ? 35 : 15)
                 .tapOnPress()
-                .onTap { emit("openEffectMenu") }
+                .takesFocus(false).onTap { emit("openEffectMenu") }
                 .onLongPress { emit("openEffectMenu") }
                 .transition("fade|fade")
                 .animation(duration: 0.2, curve: "easeOut")

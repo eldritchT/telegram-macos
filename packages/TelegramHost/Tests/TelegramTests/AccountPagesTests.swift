@@ -27,6 +27,25 @@ import ThemeSettings
 import ThemeTestSupport
 import XCTest
 
+func openOfflineAccount(in folder: URL, window: PortableWindow, prepare: (LoomUIEnvironment) -> Void = { _ in }) throws -> (context: StartContext?, libraries: StartLibraries, account: Disposable) {
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let opened = try StartFolder(folder.appendingPathComponent("root"), warn: { _ in })
+    let shared = StartAccounts.open(opened, encryption: try XCTUnwrap(opened.encryption), usesTestServers: true), accounts = shared.openAccounts!
+    OfflineAccountsTestCase.loggers.append(.shared)
+    let libraries = StartLibraries(shared, window: window), environment = LoomUIEnvironment { libraries.context() }, subscriptions = DisposableSet()
+    var context: StartContext?
+    prepare(environment)
+    subscriptions.add(accounts.signIns.start(next: { request in
+        if let account = request?.account { OfflineAccountSeed.run(folder.path, account: account, accounts: accounts, accountManager: shared.accountManager, folder: folder.path) }
+    }))
+    subscriptions.add((accounts.states |> deliverOnMainQueue).start(next: { state in
+        context = context ?? state.primary.map { StartContext($0, shared: shared, window: window, environment: environment) }
+    }))
+    accounts.start()
+    _ = XCTestCase.settles { context != nil }
+    return (context, libraries, subscriptions)
+}
+
 class AccountPageTestCase: XCTestCase {
     static func wait(until isReady: () -> Bool) -> Bool { settles(isReady) }
 
@@ -37,6 +56,11 @@ class AccountPageTestCase: XCTestCase {
         var target = row.style.onTap == nil ? nil : row
         row.forEachDescendant { if target == nil, $0.style.onTap != nil { target = $0 } }
         view.runtime.perform(action: try XCTUnwrap(target?.style.onTap), on: target)
+    }
+
+    func message(_ id: Int32, in chat: PeerId, thread: PeerId? = nil, _ text: String, at timestamp: Int32, flags: StoreMessageFlags = [], media: [Media] = []) -> StoreMessage {
+        StoreMessage(id: MessageId(peerId: chat, namespace: Namespaces.Message.Cloud, id: id), customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: thread?.toInt64(), timestamp: timestamp, flags: flags, tags: [], globalTags: [],
+                     localTags: [], forwardInfo: nil, authorId: thread ?? chat, text: text, attributes: [], media: media)
     }
 }
 
@@ -139,11 +163,6 @@ final class AccountPagesTests: AccountPageTestCase {
     }
     private func texts(_ list: String, _ key: String, in page: LoomScreenController) -> [String] { (field(list, value("data", in: page))?.asList ?? []).map { field(key, $0)?.text ?? "" } }
 
-    private func message(_ id: Int32, in chat: PeerId, thread: PeerId? = nil, _ text: String, at timestamp: Int32, flags: StoreMessageFlags = [], media: [Media] = []) -> StoreMessage {
-        StoreMessage(id: MessageId(peerId: chat, namespace: Namespaces.Message.Cloud, id: id), customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: thread?.toInt64(), timestamp: timestamp, flags: flags, tags: [], globalTags: [],
-                     localTags: [], forwardInfo: nil, authorId: thread ?? chat, text: text, attributes: [], media: media)
-    }
-
     private func file(_ id: Int64, _ name: String) -> TelegramMediaFile {
         TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.LocalFile, id: id), partialReference: nil, resource: LocalFileMediaResource(fileId: id, size: 4), previewRepresentations: [], videoThumbnails: [],
                           immediateThumbnailData: nil, mimeType: "text/plain", size: 4, attributes: [.FileName(fileName: name)], alternativeRepresentations: [])
@@ -188,10 +207,12 @@ final class AccountPagesTests: AccountPageTestCase {
     }
 
     func testClearingTheCacheKeepsAFileThatWasNotSentYet() throws {
-        let box = try context.account.postbox.mediaBox, cached = file(9_311, "Old.txt").resource, unsent = file(9_312, "New.txt")
+        let box = try context.account.postbox.mediaBox, cached = file(9_311, "Old.txt").resource, unsent = file(9_312, "New.txt"), song = file(9_313, "Song.mp3"), photo = LocalFileMediaResource(fileId: 9_314, size: 4)
+        let picture = TelegramMediaImage(imageId: MediaId(namespace: Namespaces.Media.LocalImage, id: 1), representations: [.init(dimensions: .init(width: 1, height: 1), resource: photo, progressiveSizes: [], immediateThumbnailData: nil)], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
         try edit { [self] in _ = $0.addMessages([message(903, in: Self.group, "", at: 1_700_000_003, flags: [.Failed], media: [unsent])], location: .UpperHistoryBlock) }
+        try edit { $0.setLocalStoryState(state: CodableEntry(Stories.LocalState(items: [.init(target: .myStories, stableId: 1, timestamp: 0, media: picture, mediaAreas: [], text: "", entities: [], embeddedStickers: [], pin: false, privacy: .init(base: .everyone, additionallyIncludePeers: []), isForwardingDisabled: false, period: 86_400, randomId: 1, forwardInfo: nil, folders: [], music: song, uploadInfo: nil)]))) }
         for native in [[:], ["peerId": Self.group]] as [[String: Any]] {
-            for id in [cached.id, unsent.resource.id] {
+            for id in [cached.id, unsent.resource.id, song.resource.id, photo.id] {
                 box.storeResourceData(id, data: Data("text".utf8), synchronous: true)
                 box.storageBox.batchAdd(items: [(.init(peerId: Self.group.toInt64(), messageNamespace: 0, messageId: 903), Data(id.stringRepresentation.utf8), MediaResourceUserContentType.file.rawValue, 4)])
             }
@@ -199,8 +220,9 @@ final class AccountPagesTests: AccountPageTestCase {
             XCTAssertTrue(Self.wait { field("categories", value("data", in: page)) == [["id": "files", "bytes": 4]] })
             for step in ["clearAll", "clearAllConfirmed"] { XCTAssertTrue(page.handle(step)) }
             XCTAssertTrue(Self.wait { box.completedResourcePath(cached) == nil })
-            XCTAssertNotNil(box.completedResourcePath(unsent.resource))
+            XCTAssertTrue([unsent.resource, song.resource, photo].allSatisfy { box.completedResourcePath($0) != nil })
         }
+        try edit { $0.setLocalStoryState(state: nil) }
     }
 
     func testThePageOfSavedMessagesShowsItsChatsWithoutTheHiddenOnes() throws {
@@ -378,7 +400,7 @@ final class AccountPagesTests: AccountPageTestCase {
             XCTAssertTrue(shell.chatList.loomRows?.highlightedKey == nil && [list, shell.chatList].map(\.pane.searchView.state) == (tab === shell.contacts ? [.Focus, .None] : [.None, .Focus]), "typing \(typing)")
             let field = tab === shell.contacts ? list.pane.searchView : shell.chatList.pane.searchView
             field.setString("an"); window.makeFirstResponder(nil); window.perform(shortcut: "global_search")
-            XCTAssertTrue(field.query == "an" && field.input.map { window.focusTarget === $0 } == true, "the caret comes back, typing \(typing)")
+            XCTAssertTrue(field.query == "an" && field.input.map { window.focusTarget === $0 } == true && (tab !== shell.phoneCalls || Self.wait { field.isLoading }), "the caret and the spinner come back, typing \(typing)")
             [list, shell.chatList].forEach { $0.pane.searchView.change(state: .None, false) }
         }
         XCTAssertEqual((shell.chatPage as? LoomScreenController)?.appearanceAnimated, true)

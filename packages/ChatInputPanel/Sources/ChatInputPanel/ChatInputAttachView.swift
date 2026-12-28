@@ -67,8 +67,8 @@ enum ChatInputAttachMenu {
                 "user": .bool(peer.isUser), "bot": .bool(peer.isBot), "channel": .bool(peer.isChannel),
                 "channelBansText": .bool(peer.hasBannedRights(.banSendText)),
             ])
-            let supportsWallet: Bool
-            if #available(macOS 10.15, *) { supportsWallet = true } else { supportsWallet = false }
+            let hasWallet: Bool
+            if #available(macOS 10.15, *) { hasWallet = context.appConfiguration.isWalletAvailable && AppActions.perform(.featureHasWallet, context) == true } else { hasWallet = false }
             let supportsEditor: Bool
             if #available(macOS 12, *) { supportsEditor = true } else { supportsEditor = false }
             let facts: Value = .record(LoomRecord([
@@ -82,7 +82,7 @@ enum ChatInputAttachMenu {
                 "interactionUser": .bool(chatInteraction.peer?.isUser == true), "interactionBot": .bool(chatInteraction.peer?.isBot == true),
                 "mainUser": .bool(mainPeer?.isUser == true), "mainPremium": .bool(mainPeer?.isPremium == true),
                 "giftMenu": .bool(context.premiumLimits.show_premium_gift_in_attach_menu),
-                "walletSupported": .bool(supportsWallet), "wallet": .bool(context.appConfiguration.getBoolValue("wallet_available", orElse: false)),
+                "wallet": .bool(hasWallet),
                 "moneyRecipient": .bool((peer as? TelegramUser)?.canBeDirectRecipient(accountPeerId: context.peerId) == true),
                 "editorSupported": .bool(supportsEditor), "editor": .bool(context.appConfiguration.isRichTextEditorEnabled),
                 "assistantLayout": .bool(chatInteraction.assistantLayout), "restricted": .bool(presentation.textRestriction != nil),
@@ -211,10 +211,7 @@ extension ChatInteraction {
             defer { presentation.end() }
             let input = current.isExcluded || current.scope?.isValid != true ? translated.excludingAnalytics : translated
             let end = input.inputText.utf16.count
-            self.applyAIEditorDraft(ChatTextInputState(inputText: input.inputText, selectionRange: end ..< end, attributes: input.attributes))
-            if send {
-                if let sendAIEditorResult = self.sendAIEditorResult { sendAIEditorResult() } else { self.sendMessage(true, nil, nil) }
-            }
+            self.applyAIEditorDraft(ChatTextInputState(inputText: input.inputText, selectionRange: end ..< end, attributes: input.attributes), send: send)
         }
         ChatInputAppActions.presentTranslation(context, Translate.detectLanguage(for: text), appAppearance.languageCode, draft, alwaysUsePeerId: editMessageId == nil ? alwaysUseAIEditorPeerId : nil, analyticsContext: analyticsContext, onUse: { apply($0, false) }, onSend: { apply($0, true) }, source: morphRegion.map { .region($0) } ?? .automatic)
     }

@@ -254,7 +254,6 @@ public final class InputEditingSession: ChatInputTextViewDelegate {
 
     private func refreshInputView() {
         refreshTextInputAttributes(self.view.textView, theme: inputTheme, spoilersRevealed: revealSpoilers)
-       // refreshChatTextInputTypingAttributes(self.view.textView, theme: inputTheme)
     }
     
     public func chatInputTextViewDidChangeSelection(dueToEditing: Bool) {
@@ -265,8 +264,6 @@ public final class InputEditingSession: ChatInputTextViewDelegate {
 
     }
     
-    public func chatInputTextViewDidBeginEditing() {}
-    public func chatInputTextViewDidFinishEditing() {}
     public func chatInputTextView(shouldChangeTextIn _: NSRange, replacementText text: String) -> Bool { allowsInput(text) }
     public func inputTextCanTransform() -> Bool { interactions.canTransform }
     public func inputTextSimpleTransform() -> Bool { interactions.simpleTransform }
@@ -475,7 +472,7 @@ public final class InputEditingSession: ChatInputTextViewDelegate {
     public let view: ChatInputTextView
     
     private var passNext: Bool = false
-    
+    private var correction: ChatTextInputState?
     private let presentationDisposable = MetaDisposable()
 
     public var interactions: TextView_Interactions {
@@ -496,8 +493,12 @@ public final class InputEditingSession: ChatInputTextViewDelegate {
             guard let self, current != previous else { return }
             previous = current
             self.passNext = true
-            defer { self.passNext = false }
             self.updateInput(current: current, reason: .presentation)
+            self.passNext = false
+            if let next = self.correction.take(), !self.hasMarkedText {
+                let caret = max(0, next.inputText.utf16.count - self.view.attributedText.length + NSMaxRange(self.view.selectedRange))
+                self.set(ChatTextInputState(inputText: next.inputText, selectionRange: caret ..< caret, attributes: next.attributes))
+            }
         }))
     }
     
@@ -546,14 +547,15 @@ public final class InputEditingSession: ChatInputTextViewDelegate {
     }
     
     
-    public func set(_ input: ChatTextInputState) {
+    public func set(_ input: ChatTextInputState, correcting: Bool = false, startsHistory: Bool = false) {
         if passNext {
+            if correcting { correction = input }
             return
         }
-        let inputState = input.textInputState()
-        if self.interactions.presentation != inputState {
-            self.interactions.setPresentation(inputState)
-        }
+        let input = input.textInputState()
+        guard interactions.presentation != input else { return }
+        interactions.setPresentation(input)
+        if startsHistory, !inputView.isApplyingHistory { view.removeAllUndoActions() }
     }
     
     private enum InputUpdateReason {

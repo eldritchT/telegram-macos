@@ -93,6 +93,7 @@ entry=$applications/@ENTRY@
 config=${XDG_CONFIG_HOME:-}
 case $config in /*) ;; *) config=$HOME/.config ;; esac
 autostart=$config/autostart/@AUTOSTART@.desktop
+runnable() { [ -f "$1" ] && [ -x "$1" ]; }
 started_by() { sed -n 's/^TryExec=//p' "$applications/$1" 2>/dev/null || :; }
 forget() {
     [ "$(started_by "$1")" = "$icon/Telegram" ] || return 0
@@ -107,7 +108,7 @@ forget() {
         /^[[:blank:]]*\[(Default Applications|Added Associations)\][[:space:]]*$/!{x;b;}
         x
         :remove
-        s/([=;])[[:blank:]]*'"$id"'[[:blank:]]*(;|$)/\1/
+        s/([=;])[[:blank:]]*'"$id"'[[:blank:]]*(;|([[:space:]]*)$)/\1\3/
         t changed
         b
         :changed
@@ -120,7 +121,11 @@ case ${1-} in
     --moved)
         listed=$(printf '%b' "$(started_by @ENTRY@)")
         [ -n "$listed" ] || exit 0
-        if [ -f "$listed" ] && [ -x "$listed" ]; then exit 0; fi ;;
+        if runnable "$listed"; then
+            # Узнаём только такую же оболочку пакета и сохраняем чужие программы.
+            runnable "$here/Telegram.bin" && cmp -s -- "$listed" "$here/Telegram" || exit 0
+            if runnable "${listed%/*}/Telegram.bin"; then exit 0; fi
+        fi ;;
 esac
 template=$(grep -v -e '^Exec=' -e '^TryExec=' -e '^Icon=' "$here/@ENTRY@")
 mkdir -p "$applications"
@@ -359,6 +364,19 @@ def licence_text(tree, source):
     return data[start:end + 2] + b"\n"
 
 
+def write_binary_strings(source, target):
+    tools = str(Path(__file__).resolve().parents[1])
+    if tools not in sys.path:
+        sys.path.append(tools)
+    from l10n_catalog import CatalogError, read_catalog
+    try:
+        entries = read_catalog(source, bare_keys=True)
+    except CatalogError as error:
+        sys.exit(str(error))
+    target.unlink(missing_ok=True)
+    target.write_bytes(plistlib.dumps({key: entry.value for key, entry in entries.items()}, fmt=plistlib.FMT_BINARY))
+
+
 def copy_data(tree, pattern, output):
     for source in named_files(tree, pattern):
         folder = output / source.parent.name if source.parent.suffix == ".lproj" else output
@@ -366,7 +384,7 @@ def copy_data(tree, pattern, output):
             folder.unlink()
         folder.mkdir(exist_ok=True)
         if source.parent.name == "en.lproj" and source.name == "Localizable.strings":
-            run("plutil", "-convert", "binary1", "-o", folder / source.name, source)
+            write_binary_strings(source, folder / source.name)
         elif source.is_dir():
             shutil.copytree(source, folder / source.name)
         else:
@@ -424,6 +442,18 @@ def system_licences(paths):
     return licences
 
 
+def pacman_spdx_files(identifier: str, common: Path) -> list[Path]:
+    aliases = {"GPL2": "GPL-2.0-or-later", "LGPL3": "LGPL-3.0-or-later"}
+    match = re.fullmatch(r"([a-zA-Z0-9][a-zA-Z0-9.+-]*)(?: WITH ([a-zA-Z0-9][a-zA-Z0-9.+-]*))?", identifier)
+    if not match:
+        return []
+    licence, exception = match.groups()
+    files = [common / f"{aliases.get(licence, licence)}.txt"]
+    if exception:
+        files.append(common / "exceptions" / f"{exception}.txt")
+    return files if all(file.is_file() for file in files) else []
+
+
 def copy_pacman_licences(path: str, folder: Path, copied: set[str]) -> bool:
     pacman = shutil.which("pacman")
     if not pacman:
@@ -450,12 +480,12 @@ def copy_pacman_licences(path: str, folder: Path, copied: set[str]) -> bool:
     declared = re.search(r"^Licenses[ \t]*:[ \t]*(.+)$", query("-Qi", "--", owner) or "", re.M)
     identifiers = re.split(r"[ \t]{2,}", declared[1].strip()) if declared else []
     common = Path("/usr/share/licenses/spdx")
-    shared = [common / f"{name}.txt" for name in identifiers if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+-]*", name)]
-    shared = [file for file in shared if file.is_file()]
-    if not listed and (not shared or len(shared) != len(identifiers)):
+    groups = [pacman_spdx_files(name, common) for name in identifiers]
+    if not listed and (not groups or not all(groups)):
         return False
+    shared = dict.fromkeys(file for group in groups for file in group)
     destination = folder / "arch" / owner
-    for source in listed + shared:
+    for source in [*listed, *shared]:
         base = package_licenses if source.is_relative_to(package_licenses) else common.parent
         target = destination / source.relative_to(base)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -933,7 +963,7 @@ class App:
     def build_with_script(self, configuration):
         engine = Path(os.environ.get("TELEGRAM_ENGINE") or self.tree / ".build/engine").resolve()
         jobs = ["--jobs", self.jobs] if self.jobs is not None else []
-        run(sys.executable, "-B", self.engine, engine)
+        run(sys.executable, "-B", self.engine, engine, *jobs)
         run(sys.executable, "-B", self.script, "--configuration", configuration, "--engine", engine, *jobs)
         if SYSTEM == "Windows":
             script = load(self.script)

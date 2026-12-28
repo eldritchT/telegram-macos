@@ -1,29 +1,13 @@
-import FeatureNavigation
 import AvatarEditorUI
-import ChatCore
-import ChatHistoryModel
-import ChatModeTypes
 import ChatUI
+import FeatureNavigation
 import FeatureScreensUI
-import Foundation
-import InlineStickerLayer
-import InputDataUI
-import InputView
-import LoomCore
-import LoomUI
 import PeerInfoUI
 import PlatformServices
-import Postbox
 import SettingsUI
-import SwiftSignalKit
 import TelegramContext
-import TelegramCore
 import TelegramEngineBackend
-import TelegramScreenBackend
-import TelegramLinks
-import TelegramMedia
 import TelegramTheme
-import ThemeSettings
 
 extension PeerInfoSession: @retroactive SettingsPeerInfoController {}
 
@@ -35,16 +19,8 @@ func installSettings() {
 }
 
 extension LoomAppDataAccountHooks {
-    mutating func connectSettingsPages(_ context: any AppAccountContext) {
-        profile = .init(ProfileMedia.observe, ProfileMedia.perform, ProfileMedia.birthday)
-        nightThemes = { [weak context] data in context.map { LoomThemeThumbnails.catalog(data, context: $0) } ?? .complete() }
-        nightTheme = LoomThemeThumbnails.preferredTheme
+    mutating func connectSettingsPages(_: any AppAccountContext) {
         nightModeChanged = SettingsUI.nightModeChanged
-        settingsCatalog = { [weak context] recent in context.map { SettingsAgentSearch.catalog(context: $0, recent: recent) } ?? .complete() }
-        openSetting = { [weak context] id, index, call in
-            guard let context else { return call.reply() }
-            SettingsAgentSearch.openResult(context: context, id: id, index: index, call: call)
-        }
     }
 }
 

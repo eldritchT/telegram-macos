@@ -102,6 +102,27 @@ extension ChatHistoryMediaModeTests {
         }
     }
 
+    func testDrawnStickerPlaysOnceWithLoopingSwitchedOff() throws {
+        try cardContext { context, peer, interaction in
+            defer { context.autoplayMedia = .defaultSettings }
+            let file = localTestFile(9_300_041, mime: "application/x-tgsticker", attributes: [.Sticker(displayText: "", packReference: nil, maskData: nil), .ImageSize(size: PixelDimensions(width: 512, height: 512)), .FileName(fileName: "sticker.tgs")])
+            let message = makeChatTestMessage(stableId: 1, id: MessageId(peerId: peer.id, namespace: Namespaces.Message.Cloud, id: 1), timestamp: 1_800_000_000, flags: [.Incoming], author: peer, media: [file], peers: SimpleDictionary([peer.id: peer]))
+            for loops in [true, false] {
+                context.autoplayMedia = AutoplayMediaPreferences.defaultSettings.with(\.loopAnimatedStickers, loops)
+                let item = try XCTUnwrap(ChatCompactStickerItem.make(CGSize(width: 460, height: 0), entry: bubbleTestEntry(message, isRead: false), interaction: interaction, presentation: theme))
+                _ = item.makeSize(460, oldWidth: 0)
+                let owner = ChatLoomDrawnRows(textOffset: 0); owner.rowItem = { _ in item }
+                let player = ChatLoomDrawnStickerPlayer(owner: owner, key: 1)
+                let media = Node(kind: .media, props: [Prop(.image, .constant(.string("sticker"))), Prop(.maxWidth, .constant(.string("infinity"))), Prop(.maxHeight, .constant(.string("infinity")))])
+                let host = LoomView(document: Document(nodes: [media]), frame: CGRect(x: 0, y: 0, width: 200, height: 200), layers: { _ in player }, trust: .app)
+                host.updateNow()
+                let sticker = try XCTUnwrap(player.layer.sublayers?.compactMap { $0 as? InlineStickerItemLayer }.first)
+                let policy = Mirror(reflecting: sticker).children.first { $0.label == "playPolicy" }?.value as? LottiePlayPolicy
+                XCTAssertEqual(policy, loops ? .loop : .onceEnd)
+            }
+        }
+    }
+
     func testMusicAndFileAlbumsKeepCaptionsRepliesAndHitTesting() throws {
         try cardContext { _, peer, interaction in
             let size = CGSize(width: 460, height: 0)
@@ -190,6 +211,12 @@ extension ChatHistoryMediaModeTests {
                 }
             }
 
+            for (title, performer) in [("Track", nil), (nil, "Band"), (nil, nil)] as [(String?, String?)] {
+                let song = localTestFile(1, mime: "audio/mpeg", attributes: [.Audio(isVoice: false, duration: 150, title: title, performer: performer, waveform: nil)])
+                let row = try XCTUnwrap(ChatCompactMediaAudioItem.make(size, entry: entry(bubbleMessage(flags: [.Incoming], peer: peer, author: peer, media: [song])), interaction: interaction, presentation: theme))
+                XCTAssertGreaterThan(try XCTUnwrap(row.parameters as? ChatMediaMusicLayoutParameters).nameLayout.layoutSize.width, 0)
+            }
+
             let info = MessageGroupInfo(stableId: 9)
             func album(_ reacted: Bool) -> ChatHistoryEntry {
                 let msgs = [20, 21].map { id in
@@ -216,7 +243,7 @@ extension ChatHistoryMediaModeTests {
 
             let voice = localTestFile(3, mime: "audio/ogg", attributes: [.Audio(isVoice: true, duration: 5, title: nil, performer: nil, waveform: Data(repeating: 3, count: 63))])
             let doc = localTestFile(4, mime: "application/pdf", attributes: [.FileName(fileName: "report.pdf")])
-            for media in [voice as Media, doc as Media] {
+            for media in [voice as Media, doc, localTestFile(5, mime: "application/pdf", attributes: [.FileName(fileName: "")])] {
                 let base = try XCTUnwrap(ChatCompactAttachmentItem.make(size, entry: entry(bubbleMessage(flags: [.Incoming], peer: peer, author: peer, media: [media]), .list), interaction: interaction, presentation: theme))
                 let row = try XCTUnwrap(ChatCompactAttachmentItem.make(size, entry: entry(bubbleMessage(flags: [.Incoming], peer: peer, author: peer, media: [media], attributes: reactionAttrs), .list), interaction: interaction, presentation: theme))
                 XCTAssertGreaterThan(row.height, base.height)

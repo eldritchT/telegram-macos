@@ -46,7 +46,9 @@ final class PeerMediaPages<Context: AccountContextProtocol>: LoomPageBackend {
     private let starGiftsProfile: ProfileGiftsContext?
     private var origin: AnalyticsContext
     let interactions: ChatInteraction
-    private let storyListContext: StoryListContext
+    private lazy var storyListContext: StoryListContext = isBot
+        ? BotPreviewStoryListContext(account: context.account, engine: context.engine, peerId: peerId, language: nil, assumeEmpty: false)
+        : PeerStoryListContext(account: context.account, peerId: peerId, isArchived: false, folderId: nil)
     private let archiveStoryListContext: StoryListContext?
     private var snapshot: LoomRecord = [
         "tabCandidates": .list([]), "openingTab": .null, "requestedTab": .null,
@@ -142,10 +144,6 @@ final class PeerMediaPages<Context: AccountContextProtocol>: LoomPageBackend {
         self.origin = Analytics.shared.captureContext(engine: context.engine, peerId: peerId, inherited: analyticsContext ?? Analytics.shared.unresolvedContext())
         self.interactions = ChatInteraction(chatLocation: .peer(peerId), context: context)
         self.interactions.inheritedAnalyticsContext = origin
-        let defaultStories: StoryListContext = isBot
-            ? BotPreviewStoryListContext(account: context.account, engine: context.engine, peerId: peerId, language: nil, assumeEmpty: false)
-            : PeerStoryListContext(account: context.account, peerId: peerId, isArchived: false, folderId: nil)
-        self.storyListContext = directory?.profile?.storyListContext ?? defaultStories
         self.archiveStoryListContext = directory?.profile?.archiveStoryListContext ?? (owner.hasArchive
             ? PeerStoryListContext(account: context.account, peerId: peerId, isArchived: true, folderId: nil) : nil)
         self.directory = directory.map { entry in
@@ -154,6 +152,7 @@ final class PeerMediaPages<Context: AccountContextProtocol>: LoomPageBackend {
             let tabs = taggedMediaCounts(context.engine, peerId, nil, true) |> map { PeerMediaTabsData(collections: [mode], loaded: true, counts: $0) }
             return (entry.id, tabs |> deliverOnMainQueue)
         }
+        if let profile = directory?.profile, profile.owner.queryPlan().needsStories { self.storyListContext = profile.storyListContext }
         snapshot["profile"] = .bool(isProfileIntended)
         snapshot["own"] = .bool(peerId == context.peerId)
         snapshot["myStoriesOnly"] = .bool(false)
@@ -324,6 +323,7 @@ final class PeerMediaPages<Context: AccountContextProtocol>: LoomPageBackend {
             let peer = peerViewMainPeer(view)
             self.peer = peer
             self.updateTabStripFacts()
+            self.interactions.update { $0.updatingHeader { $0.cachedData = view.cachedData } }
             if let peer { self.updateCaptureExclusion(peer.id.isSecretChat || peer.isCopyProtected(cachedData: view.cachedData)) }
             if self.isProfileIntended {
                 self.updateProfilePeerStatus(view)
@@ -1083,9 +1083,8 @@ final class PeerMediaPages<Context: AccountContextProtocol>: LoomPageBackend {
         let context = self.context
         let peerId = self.peerId
         let threadInfo = self.threadInfo
-        let openChat: (PeerId, ChatFocusTarget?, AnalyticsContext) -> Void = { [weak self] id, focusTarget, analyticsContext in
-            let location: ChatLocation
-            let mode: ChatMode
+        let openChat: (PeerId, ChatFocusTarget?, ChatInitialAction?, AnalyticsContext) -> Void = { [weak self] id, focusTarget, action, analyticsContext in
+            let location: ChatLocation, mode: ChatMode
             if let threadInfo = threadInfo, peerId == id {
                 location = .thread(threadInfo.message)
                 if threadInfo.isMonoforumPost {
@@ -1098,11 +1097,11 @@ final class PeerMediaPages<Context: AccountContextProtocol>: LoomPageBackend {
                 mode = .history
             }
             let navigation = self?.navigationProvider() ?? context.bindings.rootNavigation()
-            PeerInfoAppActions.navigateToChatObserved(navigation, context, location, mode, focusTarget, threadInfo?.contextHolder, analyticsContext: analyticsContext)
+            PeerInfoAppActions.navigateToChatObserved(navigation, context, location, mode, focusTarget, threadInfo?.contextHolder, action: action, analyticsContext: analyticsContext)
         }
-        let openInfo: (PeerId, Bool, MessageId?, ChatInitialAction?, AnalyticsContext) -> Void = { [weak self] peerId, toChat, postId, _, analyticsContext in
+        let openInfo: (PeerId, Bool, MessageId?, ChatInitialAction?, AnalyticsContext) -> Void = { [weak self] peerId, toChat, postId, action, analyticsContext in
             if toChat {
-                openChat(peerId, .init(messageId: postId), analyticsContext)
+                openChat(peerId, .init(messageId: postId), action, analyticsContext)
             } else {
                 let navigation = self?.navigationProvider() ?? context.bindings.rootNavigation()
                 PeerInfoSession<Context>.push(navigation: navigation, context: context, peerId: peerId, threadInfo: threadInfo, analyticsContext: analyticsContext)
@@ -1112,7 +1111,7 @@ final class PeerMediaPages<Context: AccountContextProtocol>: LoomPageBackend {
             LoomScreens.present("share.modal", context: context, native: ["forward": messages])
         }
         interactions.focusMessageId = { _, target, _ in
-            openChat(peerId, target, Analytics.shared.unresolvedContext())
+            openChat(peerId, target, nil, Analytics.shared.unresolvedContext())
         }
         interactions.inlineAudioPlayer = { [weak self] controller in
             let navigation = self?.navigationProvider() ?? context.bindings.rootNavigation()

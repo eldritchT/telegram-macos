@@ -15,6 +15,10 @@ typedef struct { uint64_t id; size_t length; uint32_t state; } TelegramRustAnswe
 bool loom_bridge_read(uint64_t id, uint8_t *_Nonnull buffer, size_t length);
 bool loom_bridge_free(uint64_t id);
 
+TELEGRAM_RUST_FILL(telegram_news_reader_plan);
+uint32_t telegram_news_reader_evict(uint64_t id, const void *_Nonnull input, size_t count, void *_Nonnull output, size_t length);
+TELEGRAM_RUST_ANSWER(telegram_h264_configuration);
+TELEGRAM_RUST_ANSWER(telegram_h264_sample);
 TELEGRAM_RUST_ANSWER(telegram_mime_load);
 TELEGRAM_RUST_ANSWER(telegram_mime_of_name);
 TELEGRAM_RUST_ANSWER(telegram_mime_of_extension);
@@ -57,6 +61,7 @@ TELEGRAM_RUST_ANSWER(telegram_qr_tables);
 TELEGRAM_RUST_ANSWER(telegram_qr_divisor);
 TELEGRAM_RUST_FILL(telegram_qr_remainder);
 
+TELEGRAM_RUST_ANSWER(telegram_update_feed_read);
 TELEGRAM_RUST_ANSWER(telegram_encoding_page);
 TELEGRAM_RUST_ANSWER(telegram_encoding_decode_page);
 TELEGRAM_RUST_ANSWER(telegram_encoding_decode_charset);
@@ -142,6 +147,8 @@ TELEGRAM_RUST_RAW_ANSWER(telegram_picture_reduction_open);
 TELEGRAM_RUST_RAW_ANSWER(telegram_picture_reduction_plan);
 
 TELEGRAM_RUST_FILL(telegram_picture_averaged);
+TELEGRAM_RUST_FILL(telegram_picture_convert);
+TELEGRAM_RUST_RAW_FILL(telegram_picture_color_sums);
 TELEGRAM_RUST_RAW_FILL(telegram_picture_placed_row);
 TELEGRAM_RUST_FILL(telegram_picture_placed_rgba);
 TELEGRAM_RUST_RAW_FILL(telegram_picture_filter_row);
@@ -253,6 +260,8 @@ TELEGRAM_RUST_FILL(telegram_html_preview_is_widget);
 TELEGRAM_RUST_FILL(telegram_html_preview_has_markup);
 TelegramRustAnswer telegram_pixel_open(uint64_t id, const void *_Nonnull input, size_t count);
 TELEGRAM_RUST_FILL(telegram_pixel_rows);
+TelegramRustAnswer telegram_particles_reaction_tracks(uint64_t id, const void *_Nonnull input, size_t count);
+uint32_t telegram_particles_reaction_sample(uint64_t id, const void *_Nonnull input, size_t count, void *_Nonnull output, size_t length);
 TelegramRustAnswer telegram_particles_burst_open(uint64_t id, const void *_Nonnull input, size_t count);
 uint32_t telegram_particles_burst_advance(uint64_t id, const void *_Nonnull input, size_t count, void *_Nonnull output, size_t length);
 uint32_t telegram_particles_burst_read(uint64_t id, const void *_Nonnull input, size_t count, void *_Nonnull output, size_t length);
@@ -436,6 +445,9 @@ TELEGRAM_RUST_ANSWER(telegram_images_heif_canvas_draw);
 TELEGRAM_RUST_ANSWER(telegram_images_heif_canvas_pixels);
 
 TELEGRAM_RUST_ANSWER(telegram_language_codes);
+TELEGRAM_RUST_ANSWER(telegram_sticker_key_paths);
+TELEGRAM_RUST_ANSWER(telegram_formula_font);
+TELEGRAM_RUST_ANSWER(telegram_formula_draw);
 TelegramRustAnswer telegram_language_sentences(uint64_t id, const char *_Nonnull input, size_t count);
 uint32_t telegram_language_hypotheses(uint64_t id, const char *_Nonnull input, size_t count, void *_Nonnull output, size_t length);
 

@@ -1,3 +1,4 @@
+import ChatModeTypes
 import ChatMessageContent
 import ChatCore
 import Strings
@@ -22,7 +23,7 @@ import TelegramTheme
 import TelegramUtils
 import TelegramLinks
 import TelegramMediaImages
-import InAppSettings
+import LoomTelegramAPI
 import ChatHistoryModel
 import InlineStickerLayer
 import AppAnalytics
@@ -234,11 +235,11 @@ class PeerInfoArguments<Context: AccountContextProtocol> {
         pullNavigation().map { PeerInfoSession<Context>.push(navigation: $0, context: context, peerId: peerId) }
     }
 
-    func peerChat(_ peerId: PeerId, postId: MessageId? = nil) {
-        (LoomScreens.controller("chat.screen", context: context, state: ["peerId": .int(Int(peerId.toInt64())), "additional": .bool(true)], native: ["focus": ChatFocusTarget(messageId: postId) as Any]) as? LoomScreenController).map(pushViewController)
+    func peerChat(_ peerId: PeerId, postId: MessageId? = nil, action: ChatInitialAction? = nil) {
+        (LoomScreens.controller("chat.screen", context: context, state: ["peerId": .int(Int(peerId.toInt64())), "additional": .bool(true)], native: ["focus": ChatFocusTarget(messageId: postId) as Any, "action": action as Any]) as? LoomScreenController).map(pushViewController)
     }
 
-    func openPeer(_ peerId: PeerId, toChat: Bool, postId: MessageId? = nil) { if toChat { peerChat(peerId, postId: postId) } else { peerInfo(peerId) } }
+    func openPeer(_ peerId: PeerId, toChat: Bool, postId: MessageId? = nil, action: ChatInitialAction? = nil) { if toChat { peerChat(peerId, postId: postId, action: action) } else { peerInfo(peerId) } }
 
     func searchChat() {
         if let navigation = pullNavigation(), isChat(navigation.previousController, with: peerId) {
@@ -591,7 +592,7 @@ final class PeerInfoView<Context: AccountContextProtocol> {
     }
 }
 
-public final class PeerInfoSession<Context: AccountContextProtocol> {
+public final class PeerInfoSession<Context: AccountContextProtocol>: LoomPageBackend {
     let context: Context
     public private(set) weak var page: LoomScreenController?
     let surface: PeerInfoView<Context>
@@ -602,6 +603,12 @@ public final class PeerInfoSession<Context: AccountContextProtocol> {
     let sidebarClose: (() -> Void)?
     private var attached = false, editable = false
     func isLoaded() -> Bool { page?.isLoaded() == true }
+
+    public func perform(_ action: LoomActionRequest, _ call: LoomCall, _: LoomAppDataAccountBackend) -> Bool {
+        guard case let .pickAvatar(kind, videoTitle) = action.fields else { return false }
+        AppActions.perform(.featurePickAccountAvatar, context, (call, kind, videoTitle ?? ""))
+        return true
+    }
 
     public static func binding(_ controller: LoomScreenHost?) -> PeerInfoSession<Context>? {
         (controller as? LoomScreenController)?.hostObject("peerinfo.root")
@@ -619,6 +626,7 @@ public final class PeerInfoSession<Context: AccountContextProtocol> {
         self.page = page
         page.sizingSection = surface.list.screen
         _ = page.hostObject("peerinfo.root") { self }
+        _ = page.hostObject("page") { self }
         page.isEmbeddedPage = true
         page.analyticsContext = analyticsContext
         page.analyticsScreen = threadInfo != nil ? .peerInfoTopic : (initialState == .Edit ? .peerInfoManage : .peerInfo)

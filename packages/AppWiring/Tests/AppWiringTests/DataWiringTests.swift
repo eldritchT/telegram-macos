@@ -82,7 +82,7 @@ final class DataWiringTests: WiringTestCase {
         let context = try account(), backend = LoomAppDataAccountBackend(engine: context.engine, hooks: context.hooks), key = Value.string(String(friend.toInt64())), page = PeerInfoRequests()
         var shown: [LoomAppDataRead: Value] = [:]
         let call = LoomCall(trust: .app, token: LoomCallToken { _ in }) { _, _ in }
-        let reads: [(LoomAppDataRead, [Value])] = [(.historyVisibility, [key]), (.groupsInCommon, [key]), (.expandedPhoto, [key]), (.avatarVideo, [key]), (.onlineCounts, [key, "recent"])]
+        let reads: [(LoomAppDataRead, [Value])] = [(.historyVisibility, [key]), (.groupsInCommon, [key]), (.expandedPhoto, [key]), (.avatarVideo, [key]), (.onlineCounts, [key, "recent"]), (.recommendedBots, [key]), (.recommendedChannels, [key])]
         for (read, values) in reads { _ = page.observe(try XCTUnwrap(LoomReadRequest(read, values)), call, backend) { shown[read] = $0.value } }
         waitUntil("The open pages show the chat") { [.historyVisibility, .groupsInCommon].allSatisfy { (read: LoomAppDataRead) in shown[read].map { $0 != .null } == true } }
         _ = HiddenChatsStorage.update(postbox: context.account.postbox, userId: context.peerId) { [friend] in $0.adding([friend]) }.start()
@@ -144,15 +144,17 @@ final class DataWiringTests: WiringTestCase {
         let context = try account(), id = String(friend.toInt64())
         _ = try store([], in: context)
         let page = try XCTUnwrap(NotificationPage(LoomScreenArguments(account: context))), call = LoomCall(trust: .app) { _, _ in }
-        var shown: Value?
-        let stop = page.observe(try XCTUnwrap(LoomReadRequest(.notificationCategory, ["privateChats"])), call: call) { if case let .record(values) = $0 { shown = values["exceptions"] } }
-        func titles() -> [Value?]? { shown?.asList?.map { if case let .record(row) = $0 { row["title"] } else { nil } } }
+        var shown = LoomRecord([:]), chat = LoomRecord([:])
+        let stops = [page.observe(try XCTUnwrap(LoomReadRequest(.notificationCategory, ["privateChats"])), call: call) { if case let .record(values) = $0 { shown = values } },
+                     page.observe(try XCTUnwrap(LoomReadRequest(.notificationException, [.string(id), "privateChats"])), call: call) { if case let .record(values) = $0 { chat = values } }]
+        func titles() -> [Value?]? { shown["exceptions"]?.asList?.map { if case let .record(row) = $0 { row["title"] } else { nil } } }
         waitUntil("No chat has a rule of its own") { titles() == [] }
         page.perform(try XCTUnwrap(LoomActionRequest(.saveException, [.string(id), "privateChats", "off", "", ""])), call: call)
-        waitUntil("The chosen chat is listed") { titles() == ["Anna Lee"] }
+        page.perform(try XCTUnwrap(LoomActionRequest(.toggleNotificationCategory, ["privateChats"])), call: call)
+        waitUntil("The chosen chat is listed, and private chats are off") { titles() == ["Anna Lee"] && chat["mute"] == "muted" && shown["enabled"] == false }
         page.perform(try XCTUnwrap(LoomActionRequest(.resetNotifications, [])), call: call)
-        waitUntil("Nothing is left after the reset") { titles() == [] }
-        stop()
+        waitUntil("Nothing is left after the reset") { titles() == [] && chat["mute"] == "default" && shown["enabled"] == true }
+        stops.forEach { $0() }
     }
 
     func testTheProxyPagesAddChangeAndRemoveAServer() throws {
@@ -315,11 +317,7 @@ final class DataWiringTests: WiringTestCase {
     }
 
     func testClearingAHistoryAsksTheLockdown() throws {
-        let enabled = LockdownMode.isEnabled, rule = LockdownMode.rule(for: .destructiveActions)
-        defer {
-            LockdownMode.setRule(rule, for: .destructiveActions)
-            LockdownMode.isEnabled = enabled
-        }
+        restoreLockdown(.destructiveActions)
         let context = try account(), call = try call(from: context)
         var answers: [Bool] = []
         LockdownMode.isEnabled = false
@@ -349,12 +347,11 @@ final class DataWiringTests: WiringTestCase {
     }
 
     func testASimilarBotHasItsNameAndItsUsers() throws {
-        let context = try account()
-        guard case let .record(bot) = context.hooks.recommendation(EnginePeer(person(bot: true)), nil) else { return XCTFail("There is no record") }
+        guard case let .record(bot) = PeerRecommendation.record(EnginePeer(person(bot: true)), subscribers: nil) else { return XCTFail("There is no record") }
         XCTAssertEqual(bot["id"], .string("42"))
         XCTAssertEqual(bot["title"], .string("Anna Lee"))
         XCTAssertEqual(bot["users"], .int(1200))
-        guard case let .record(channel) = context.hooks.recommendation(EnginePeer(person()), 7) else { return XCTFail("There is no record") }
+        guard case let .record(channel) = PeerRecommendation.record(EnginePeer(person()), subscribers: 7) else { return XCTFail("There is no record") }
         XCTAssertEqual(channel["subscribers"], .int(7))
     }
 

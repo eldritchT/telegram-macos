@@ -352,8 +352,6 @@ public final class ChatController<Context: AccountContextProtocol>: LoomPageSess
         genericView.updateEmptyHistory(historyView?.theme ?? theme)
     }
 
-    public func pageResized(_ size: NSSize) {}
-
     public func pageLoaded() {
         guard let page, chatView == nil else { return }
         Platform.current.glass.beginRecording()
@@ -366,8 +364,6 @@ public final class ChatController<Context: AccountContextProtocol>: LoomPageSess
         let context = self.context
         let chatInteraction = self.chatInteraction
         let mode = self.mode
-
-        let peerId: PeerId = self.chatInteraction.peerId
 
         let customChatContents = chatInteraction.mode.customChatContents
         let plainLayout = prefersPlainLayout
@@ -636,7 +632,6 @@ public final class ChatController<Context: AccountContextProtocol>: LoomPageSess
                 $0.withUpdatedForwardMessageIds(unsent.forwardMessageIds, options: unsent.forwardOptions)
             } }
         }
-        guard appliedInitialHistory || chatInteraction.hasUnsavedDraft else { return }
         chatInteraction.saveState(scrollState: immediateScrollState(), until: deadline)
     }
 
@@ -682,11 +677,7 @@ public final class ChatController<Context: AccountContextProtocol>: LoomPageSess
         attachVisibleAudioListeners(controller)
     }
 
-    private var audioAttach: (APController) -> Void {
-        return { [weak self] controller in
-            self?.attachVisibleAudioListeners(controller)
-        }
-    }
+    private var audioAttach: (APController) -> Void { { [weak self] in self?.attachVisibleAudioListeners($0) } }
 
     private func attachVisibleAudioListeners(_ controller: APController) {
         InstantVideoPIP.attach(controller: controller, context: context, history: genericView.history, peerId: chatInteraction.peerId, cachedData: chatInteraction.presentation.cachedData)
@@ -883,7 +874,15 @@ public final class ChatController<Context: AccountContextProtocol>: LoomPageSess
     }
 
     private weak var focusBeforeOpening: LoomFocusTarget?
+    var typingHold: LoomTypingHold?
+    var opensWithAction = false
     var hasCaretInOtherField: Bool { isTextFocusOutsideInput && (context.window.focusTarget !== focusBeforeOpening || context.window.hasFocus(in: genericView.view)) }
+
+    func endOpening(_ hold: LoomTypingHold?, acts: Bool) {
+        let takesFocus = genericView.view.window === context.window && navigationController?.controller === page && !LoomModals.has(in: context.window) && !hasCaretInOtherField
+        if takesFocus { _ = context.window.makeFirstResponder(firstResponder()) }
+        hold?.end(opened: takesFocus && !acts)
+    }
 
     public func firstResponder() -> LoomFocusTarget? {
         mode == .preview ? genericView.view : genericView.responder
@@ -905,9 +904,8 @@ public final class ChatController<Context: AccountContextProtocol>: LoomPageSess
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.applyCaptureExclusionIfNeeded()
-            if self.genericView.view.window === self.context.window, self.navigationController?.controller === self.page, !LoomModals.has(in: self.context.window), !self.hasCaretInOtherField {
-                _ = self.context.window.makeFirstResponder(self.firstResponder())
-            }
+            self.endOpening(self.typingHold, acts: self.opensWithAction)
+            self.typingHold = nil
         }
 
         let context = self.context
@@ -930,13 +928,10 @@ public final class ChatController<Context: AccountContextProtocol>: LoomPageSess
         }
 
         context.reactions.sentStarReactions = { [weak self] messageId, count in
-            if let self {
-                self.genericView.updateStars(context: self.context, count: Int32(count), messageId: messageId)
-            }
+            guard let self else { return }
+            self.genericView.updateStars(context: self.context, count: Int32(count), messageId: messageId)
         }
-        context.reactions.forceSendStarReactions = { [weak self] in
-            self?.genericView.forceCancelPendingStars()
-        }
+        context.reactions.forceSendStarReactions = { [weak self] in self?.genericView.forceCancelPendingStars() }
     }
 
     let isAdChat: Bool
@@ -973,12 +968,11 @@ public final class ChatController<Context: AccountContextProtocol>: LoomPageSess
             self.chatInteraction.hiddenChatsFloor = HiddenChatsContext.context(for: context.account).historyFloor(for: chatLocation.peerId, now: context.timestamp)
         }
         isAdChat = if case .ad = initialAction { true } else { false }
+        opensWithAction = initialAction != nil
 
         var takeTableItem: ((MessageId) -> (any ChatHistoryMessageRow)?)? = nil
 
-        self.emojiEffects = EmojiScreenEffect(context: chatInteraction.interactionContext, takeHistoryItem: { msgId in
-            return takeTableItem?(msgId)
-        })
+        self.emojiEffects = EmojiScreenEffect(context: chatInteraction.interactionContext, takeHistoryItem: { takeTableItem?($0) })
         if mode == .scheduled { page.set("removeOnExit", .bool(true)) }
         page.hostedAgentScreen = { [weak self] in self?.chatAgentScreen }
         page.hostedHeaderOffset = { [weak self] overflow, curve in
@@ -1325,6 +1319,7 @@ public final class ChatController<Context: AccountContextProtocol>: LoomPageSess
 
         if !appliedInitialHistory {
             appliedInitialHistory = true
+            chatInteraction.takeDraft()
             if let page { followRefusedEdits(page) }
             show(genericView.inputView.ready.get() |> filter { $0 } |> take(1)) { chat, _ in chat.page?.readyOnce() }
         }

@@ -71,10 +71,11 @@ extension XCTestCase {
     func settles(_ isReady: () -> Bool) -> Bool { Self.settles(isReady) }
 }
 
-private final class HiddenSpace: HiddenChatsSpaceSlot {
-    let index = 0, directory = FileManager.default.temporaryDirectory
+final class HiddenSpace: HiddenChatsSpaceSlot {
+    let index = 0, directory: URL
     private var files: [String: Data] = [:]
 
+    init(directory: URL = FileManager.default.temporaryDirectory) { self.directory = directory }
     func readPaddedSealedFile(name: String, label: String) -> Data? { files[name] }
     func writePaddedSealedFile(_ data: Data, name: String, label: String) { files[name] = data }
     func scrubFile(name: String) { files[name] = nil }
@@ -126,8 +127,13 @@ final class AccountMediaTests: XCTestCase {
         usual = Platform.current
         Platform.install(Platform.headless(isolatedHelpers: ProcessIsolatedBackend(directory: programs), capturePermissions: HeadlessCapturePermissions(statuses: [.audio: .granted]), films: StartFilms.make()))
         MediaBox.migrationDelay = 0
+        #if os(Windows)
+        _putenv_s("TG_OFFLINE_SEED_MESSAGES", "1")
+        defer { _putenv_s("TG_OFFLINE_SEED_MESSAGES", "") }
+        #else
         setenv("TG_OFFLINE_SEED_MESSAGES", "1", 1)
         defer { unsetenv("TG_OFFLINE_SEED_MESSAGES") }
+        #endif
         do {
             let left = [leftFilm, note, leftExport.appendingPathComponent(".lock"), copiesOfACrash.appendingPathComponent("1/opened.txt"), copiesOfARunningProcess.appendingPathComponent("1/opened.txt")]
             for (file, bytes) in left.map({ ($0, Data("left".utf8)) }) + [(earlierPicture, photo), (folder.appendingPathComponent("photo.jpg"), photo)] {
@@ -821,11 +827,7 @@ final class AccountMediaTests: XCTestCase {
 
     func showAccount(_ libraries: LoomLibraries = .standard) -> StartContext {
         StartTheme.install()
-        let environment = LoomUIEnvironment {
-            var context = LoomUIContext(theme: .light, localize: { $0 })
-            context.libraries = libraries
-            return context
-        }
+        let environment = libraryEnvironment(libraries)
         return StartContext(Self.account, shared: Self.shared, window: PortableWindow(size: CGSize(width: 800, height: 600)), environment: environment)
     }
 

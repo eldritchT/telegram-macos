@@ -101,6 +101,12 @@ public final class LoomPluginInterface {
         overlays = LoomPluginOverlays(runtime: runtime, theme: theme, locale: locale)
         runtime.inputCaptureHint = localize("Plugins.PressEscToExit")
         runtime.showPanel = { [weak self] item, context in self?.present(item, context: context) }
+        runtime.panelWindowAction = { [weak self] session, action, args in
+            self?.panels.windowAction(for: session, action: action, arguments: args)
+        }
+        runtime.panelWindowState = { [weak self] session in
+            self?.panels.windowState(for: session) ?? .null
+        }
         runtime.showSurface = { [weak self] item, context, gesture in self?.presentSurface(item, context: context, gesture: gesture) }
         runtime.requestPermission = { [weak self] plugin, grant, completion in
             guard let self, let permission = plugin.manifest.permissions.first(where: { $0.id == grant }) else { completion(false); return }
@@ -121,9 +127,16 @@ public final class LoomPluginInterface {
             self.confirm(heading: "\(plugin.manifest.name): \(title)", detail: message,
                          primary: button, requiresDirectInput: true, complete: completion)
         }
-        runtime.confirmLocalWrite = { [weak self] plugin, fields, completion in
+        runtime.confirmLocalWriteWithReview = { [weak self] plugin, fields, review, completion in
             guard let self else { completion(false); return }
-            self.presentMutationConfirmation(plugin: plugin.manifest.name, title: self.localize("Plugins.ReviewChanges"), primary: self.localize("Plugins.ApplyChanges"), fields: fields, done: completion)
+            self.presentMutationConfirmation(
+                plugin: plugin.manifest.name,
+                title: review?.title ?? self.localize("Plugins.ReviewChanges"),
+                primary: review?.action ?? self.localize("Plugins.ApplyChanges"),
+                fields: fields,
+                preview: review?.preview,
+                done: completion
+            )
         }
         runtime.openURLAction = { [weak self] plugin, url, completion in
             guard let self else { completion(false); return }
@@ -348,6 +361,9 @@ public final class LoomPluginInterface {
               let session = try? runtime.open(item, context: item.point == .tab ? .tab : .emptyChat),
               let surface = buildSurface(item, session: session, record: record, size: size,
                                          chromeInset: leadingInset, leading: []) else { return nil }
+        if item.point == .tab && item.ownsHeader {
+            surface.chromeBottomInset = LoomPluginChromeInsets.tabBarBottom
+        }
         return trackPage(item, surface: surface, record: record)
     }
 
@@ -721,6 +737,7 @@ public final class LoomPluginInterface {
             case "reviewUpdate":
                 if !working, let updater, let update = record?.availableUpdate, !update.needsNewerApp { reviewUpdate(id, updater: updater) }
             case "autoUpdate": if let record { try registry.setAutoUpdate(record.autoUpdate == false, plugin: id) }
+            case "storeAutosave": if let record { try registry.setStoreAutosave(record.storeAutosave != true, plugin: id) }
             case "autoUpdates":
                 try registry.setAutomaticUpdates(!registry.automaticUpdates); updater?.automaticUpdatesChanged()
             case "updateApp": openAppUpdate?()
@@ -828,6 +845,7 @@ public final class LoomPluginInterface {
                 "updates": .string(updater?.sourceName(plugin) ?? ""),
                 "updatesCatalog": .bool(updater?.updatesFromCatalog(plugin) == true),
                 "autoUpdate": .bool(plugin.autoUpdate != false),
+                "storeAutosave": .bool(plugin.storeAutosave == true),
                 "availableUpdate": .string(plugin.availableUpdate?.version.description ?? ""),
                 "updateNeedsApp": .bool(plugin.availableUpdate?.needsNewerApp == true),
                 "updateEngine": .string(plugin.availableUpdate?.minimumEngineVersion?.description ?? ""),
@@ -1218,8 +1236,10 @@ public final class LoomPluginInterface {
     }
 
     private func presentMutationConfirmation(plugin: String, title: String, primary: String, fields: [TelegramWritePreviewField],
-                                             done: @escaping (Bool) -> Void) {
-        presentWriteSheet(plugin: plugin, title: title, fields: fields, height: 420, state: ["primary": .string(primary)], done: done)
+                                             preview: String? = nil, done: @escaping (Bool) -> Void) {
+        var state: [String: Value] = ["primary": .string(primary)]
+        if let preview { state["preview"] = .string(preview) }
+        presentWriteSheet(plugin: plugin, title: title, fields: fields, height: 420, state: state, done: done)
     }
 
     private func presentWriteSheet(plugin: String, title: String, fields: [TelegramWritePreviewField], height: CGFloat,

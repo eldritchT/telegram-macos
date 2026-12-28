@@ -4,7 +4,7 @@ import Foundation
 import LoomCore
 import LoomUI
 import PlatformServices; import Colors; import FoundationUtils; import TelegramTheme
-import TelegramContext
+import TelegramContext; import TelegramCore; import Postbox; import Localization
 
 public struct LoomModalStyle: Equatable {
     public var motion: ModalAnimationType
@@ -37,7 +37,35 @@ public protocol LoomPresentable: AnyObject {
     var onDeinit: (() -> Void)? { get set }
 }
 extension LoomScreenHost: LoomPresentable {}
-public extension AccountContextProtocol { var window: HandlerWindow { hostWindow as! HandlerWindow } }
+public extension AccountContextProtocol {
+    var window: HandlerWindow { hostWindow as! HandlerWindow }
+    func setBlocked(_ peerId: PeerId, _ blocks: Bool = true, in list: BlockedPeersContext? = nil, window: PlatformWindow? = nil) -> Signal<Bool, NoError> {
+        let list = list ?? blockedPeersContext
+        let request: Signal<Never, Void> = blocks ? list.add(peerId: peerId) |> mapError { _ in } : list.remove(peerId: peerId) |> mapError { _ in }
+        return request |> map { _ -> Bool in } |> then(.single(true)) |> deliverOnMainQueue |> `catch` { _ in
+            LoomAppUI.info(translate(key: "UnknownError", []), for: window ?? self.window)
+            return .single(false)
+        }
+    }
+    @discardableResult
+    func sayIfRefused<T, E>(_ request: Signal<T, E>, answered: @escaping (Bool) -> Void = { _ in }) -> Disposable {
+        (request |> deliverOnMainQueue).start(error: { _ in LoomAppUI.info(translate(key: "UnknownError", []), for: self.window); answered(false) }, completed: { answered(true) })
+    }
+    func setDefaultRights(_ rights: TelegramChatBannedRights, in peerId: PeerId) -> Signal<Never, Void> {
+        let missing = engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId)) |> castError(Void.self) |> map { peer -> TelegramChatBannedRightsFlags in
+            let peer = peer?._asPeer()
+            return rights.flags.symmetricDifference(((peer as? TelegramChannel)?.defaultBannedRights ?? (peer as? TelegramGroup)?.defaultBannedRights ?? (peer as? TelegramCommunity)?.defaultBannedRights)?.flags ?? [])
+        }
+        return missing |> mapToSignal { [engine] switched in
+            engine.peers.updateDefaultChannelMemberBannedRights(peerId: peerId, rights: rights) |> castError(Void.self) |> then(missing |> mapToSignal { $0.isDisjoint(with: switched) ? .complete() : .fail(()) })
+        }
+    }
+    func setRights(_ rights: TelegramChatBannedRights, of members: [PeerId], in peerId: PeerId) -> Signal<Void, NoError> {
+        let requests = members.map { peerChannelMemberCategoriesContextsManager.updateMemberBannedRights(peerId: peerId, memberId: $0, bannedRights: rights) |> map { _ -> Bool in true } |> then(.single(true)) |> `catch` { _ -> Signal<Bool, NoError> in .single(false) } }
+        let title = translate(key: rights.flags.contains(.banReadMessages) ? "Supergroup.DeleteRestriction.BanUser" : "Supergroup.DeleteRestriction.RestrictUser", [])
+        return combineLatest(queue: .mainQueue(), requests) |> map { if $0.contains(false) { LoomAppUI.info(translate(key: "UnknownError", []), title: title, for: self.window) } }
+    }
+}
 public extension LoomCall { func window(in context: any AccountContextProtocol) -> PlatformWindow { (hostWindow as? HandlerWindow).flatMap { Platform.current.application.windowState($0).isClosed ? nil : $0 } ?? context.window } }
 private extension PlatformWindowState { var isClosed: Bool { !isOrderedIn && !isMinimized } }
 public func bestWindow(_ context: any AccountContextProtocol, _ controller: LoomScreenHost?) -> HandlerWindow { controller?.window ?? context.window }
@@ -82,11 +110,10 @@ public extension LoomScreens {
             return true
         }
         let standalone = !(controller is LoomNavigationHost) || controller.chromePlacement != nil
-        for modal in LoomDocumentModal.presented where replacesSameClass ?? standalone {
-            if overlayPresentation == nil, modal.overlayPresentation == nil, let presented = modal.content as? ModalPresentable, ObjectIdentifier(type(of: presented)) == ObjectIdentifier(type(of: controller)), presented.shouldCloseAllTheSameModals {
-                modal.close()
-            }
+        for modal in LoomDocumentModal.presented where (replacesSameClass ?? standalone) && overlayPresentation == nil && modal.overlayPresentation == nil {
+            if let presented = modal.content as? ModalPresentable, type(of: presented) == type(of: controller), presented.shouldCloseAllTheSameModals { modal.close() }
         }
+        if !style.overlay, let box = controller as? LoomScreenModal, box.presentation == nil, let look = LoomModals.look(over: window) { (box.presentation, box.screen.presentationOverride) = (look, look) }
         let modal = LoomDocumentModal(controller: controller, for: window, animated: style.animated, isOverlay: style.overlay, animationType: style.motion, source: source, morphRegion: morphRegion)
         if let overlayPresentation {
             modal.attachment = overlayPresentation
@@ -131,19 +158,21 @@ public enum LoomModals {
     }
     public static func metric(_ key: String, screen: String?) -> CGFloat { CGFloat(document(for: screen)?.meta[key]?.asDouble ?? 0) }
     private static var cachedContext: (theme: ObjectIdentifier, skin: Int, value: LoomUIContext)?
-    static func baseContext() -> LoomUIContext {
-        let key = (ObjectIdentifier(presentation), LoomSkinHost.generation)
+    public static let darkStages = NSHashTable<AnyObject>.weakObjects()
+    static func look(over window: PlatformWindow) -> TelegramPresentationTheme? {
+        guard LoomSkinHost.official else { return nil }
+        let boxes = controllers(in: window)
+        return (boxes.last as? LoomScreenModal)?.presentation ?? (darkStages.contains(window) || boxes.contains { darkStages.contains($0) } ? darkAppearance : nil)
+    }
+    static func baseContext(_ look: PresentationTheme) -> LoomUIContext {
+        let key = (ObjectIdentifier(look), LoomSkinHost.generation)
         if let cachedContext, cachedContext.theme == key.0, cachedContext.skin == key.1 { return cachedContext.value }
-        var context = makeContext?() ?? LoomUIContext(theme: .light, localize: { $0 })
+        let own = look === presentation ? nil : (look as? TelegramPresentationTheme).flatMap(InputDataUIHooks.loomEnvironment)?.context
+        var context = own ?? makeContext?() ?? LoomUIContext(theme: .light, localize: { $0 })
         context = LoomSkinHost.style?("modal.chrome", context, .bundled) ?? context
-        for (name, value) in ContainerLayout.evaluate("fonts", []) {
-            guard case let .record(spec) = value else { continue }
-            let size = spec.dimension("size")
-            context.theme.nativeFonts[name] = switch spec["weight"]?.asString {
-            case "medium": LoomFont.medium(size)
-            case "bold": LoomFont.bold(size)
-            default: LoomFont.normal(size)
-            }
+        for case let (name, .record(spec)) in ContainerLayout.evaluate("fonts", []) {
+            let size = spec.dimension("size"), weight = spec["weight"]?.asString
+            context.theme.nativeFonts[name] = weight == "medium" ? LoomFont.medium(size) : weight == "bold" ? LoomFont.bold(size) : LoomFont.normal(size)
         }
         cachedContext = (key.0, key.1, context)
         return context
@@ -156,7 +185,7 @@ public enum LoomModals {
     public static func has(in window: PlatformWindow? = nil) -> Bool { !presented(in: window).isEmpty }
     public static func blocksContent(in window: PlatformWindow, of page: LoomScreenHost? = nil) -> Bool {
         guard let window = window as? HandlerWindow, let top = LoomDocumentModal.presented.last(where: { $0.blocksContentInteraction && $0.isPresented(in: window.native()) }) else { return false }
-        return page.map { page in top.content.map { !page.view.isDescendant(of: $0.view) } ?? true } ?? true
+        return page.map { page in page.popover == nil && top.content.map { !page.view.isDescendant(of: $0.view) } ?? true } ?? true
     }
     public static func pageKey<Event>(in window: HandlerWindow, of page: LoomScreenHost? = nil, _ action: @escaping (Event) -> KeyHandlerResult) -> (Event) -> KeyHandlerResult {
         { [weak window, weak page] event in window.map { blocksContent(in: $0, of: page) } == false ? action(event) : .rejected }
@@ -175,6 +204,11 @@ public enum LoomModals {
     }
     public static func keep(_ page: AnyObject, in window: PlatformWindow) { controllers(in: window).forEach { ($0 as? LoomScreenModal)?.keptPages.append(page) } }
     public static func closeAll(in window: PlatformWindow? = nil) { closable(in: window).forEach { $0.close() } }
+    public static func closeAll(in window: PlatformWindow? = nil, then proceed: @escaping () -> Void) {
+        let close = { closeAll(in: window); proceed() }
+        if !asks(closable(in: window).flatMap { ($0.content as? ModalPresentable)?.screens ?? [] }, then: close) { close() }
+    }
+    fileprivate static func asks(_ screens: [LoomScreenHost], then leave: @escaping () -> Void) -> Bool { screens.reversed().contains { ($0 as? LoomScreenController)?.asksBeforeLeaving(then: leave) == true } }
     public static func dismissAll(in window: PlatformWindow) { closable(in: window).forEach { ($0.content as? ModalPresentable)?.modalBackgroundClick() } }
     public static func putAway(in window: PlatformWindow) { closable(in: window).forEach { if $0.overlayPresentation == nil, ($0.content as? ModalPresentable)?.holdsInput == true { $0.rootView.view.isHidden = true } else { $0.close() } } }
     public static func bringBack() { LoomDocumentModal.presented.forEach { $0.rootView.view.isHidden = false } }
@@ -247,14 +281,7 @@ public extension LoomPresentable {
         let lifetime = existing ?? context.beginPresentation()
         let previous = onDeinit
         onDeinit = {
-            if let finish {
-                context.withPresentation {
-                    previous?()
-                    finish()
-                }
-            } else {
-                previous?()
-            }
+            if let finish { context.withPresentation { previous?(); finish() } } else { previous?() }
             lifetime.end()
         }
     }
@@ -266,33 +293,21 @@ public typealias ModalMorphRegion = LoomDocumentModal.Region
 
 struct ModalFooterState: Equatable {
     var title: String
-    var subtitle: String?
-    var enabled = true
-    var hidden = false
-    var loading = false
-    var destructive = false
-    var image: LoomPixelImage?
-    var badge = ""
+    var subtitle: String?, image: LoomPixelImage?
+    var enabled = true, extraEnabled = true
+    var hidden = false, loading = false, destructive = false, shadow = false, cancelDestructive = false
+    var badge = "", extraImage = ""
     var imageInset: CGFloat = 6
-    var shadow = false
-    var cancelDestructive = false
-    var extraImage = ""
-    var extraEnabled = true
     var accent, accentText: PlatformColor?
 }
 
 public class ModalInteractions {
-    let accept: (() -> Void)?
-    let cancel: (() -> Void)?
-    let drawBorder: Bool
+    let accept, cancel: (() -> Void)?
+    let drawBorder, alignCancelLeft, singleButton: Bool
     public fileprivate(set) var height: CGFloat
-    let alignCancelLeft: Bool
     public let extraAction: (() -> Void)?
-    let singleButton: Bool
     let inset: CGFloat
-    public var contentFlowsBehind = true
-    public var shadowAsContentMask = true
-    public var showsShadow = true
+    public var contentFlowsBehind = true, shadowAsContentMask = true, showsShadow = true
     public var glassButtons = false
     var filledCancel = false
     fileprivate var customTheme: () -> ModalTheme
@@ -364,19 +379,20 @@ enum ModalChromeState {
     }
     static func footerColors(_ interactions: ModalInteractions?) -> [PlatformColor?] { [interactions?.footerState.accent, interactions?.footerState.accentText] }
     static func context(controller: ModalPresentable, interactions: ModalInteractions?) -> LoomUIContext {
-        var context = LoomModals.baseContext()
+        let look = (LoomSkinHost.official ? (controller as? LoomScreenModal)?.presentation : nil) ?? presentation
+        var context = LoomModals.baseContext(look)
         let pres = controller.modalTheme
         let accent = interactions?.footerState.accent ?? pres.accent
         let badge = controller.modalHeader?.center?.badge
         let overrides: [String: PlatformColor] = [
             "text": pres.text, "secondary": pres.grayText, "accent": accent,
-            "accentText": interactions?.footerState.accentText ?? (accent == presentation.colors.accent ? presentation.colors.underSelectedColor : accent.readableInk),
+            "accentText": interactions?.footerState.accentText ?? (accent == look.colors.accent ? look.colors.underSelectedColor : accent.readableInk),
             "background": pres.background, "listBackground": pres.listBackground, "border": pres.border,
             "modalDim": controller.background, "modalContainer": controller.containerBackground,
             "modalBorder": pres.grayText.withAlphaComponent(ContainerLayout.metric("border")),
             "modalCancelFill": pres.text.withAlphaComponent(ContainerLayout.metric("cancel")),
             "modalCancelFillHighlight": pres.text.withAlphaComponent(ContainerLayout.metric("highlight")),
-            "red": presentation.colors.redUI, "modalBadge": badge?.background ?? .clear, "modalBadgeText": badge?.foreground ?? .clear,
+            "red": look.colors.redUI, "modalBadge": badge?.background ?? .clear, "modalBadgeText": badge?.foreground ?? .clear,
         ]
         for (name, color) in overrides { context.theme.colors[name] = color.cgColor }
         return context
@@ -449,7 +465,8 @@ public extension ModalPresentable {
     var modalCornerRadius: CGFloat { cornerRadius }
     var modalBackgroundColor: LoomColor? { containerBackground.cgColor }
     func modalDidResize(_ size: NSSize, animated: Bool) {}
-    var holdsInput: Bool { ((self as? LoomNavigationHost)?.stack ?? (self as? LoomScreenModal).map { [$0.screen] + $0.pages } ?? []).contains { ($0 as? LoomScreenController).map { $0.hasUnsavedInput || $0.meta["holdsInput"]?.isTruthy == true } == true } }
+    var screens: [LoomScreenHost] { (self as? LoomNavigationHost)?.stack ?? (self as? LoomScreenModal).map { [$0.screen] + $0.pages } ?? [] }
+    var holdsInput: Bool { screens.contains { ($0 as? LoomScreenController).map { $0.hasUnsavedInput || $0.meta["holdsInput"]?.isTruthy == true } == true } }
     func close() { close(animationType: .common) }
     func close(animationType: ModalAnimationCloseBehaviour) { modal?.close(animationType: animationType) }
     func modalBackgroundClick() { _ = modal?.route("defaultBackground") }
@@ -460,13 +477,8 @@ public extension ModalPresentable {
     var modalTraits: LoomDocumentModal.Traits {
         let interactions = (modal?.hostState as? ModalChromeRecord)?.interactions
         var traits = LoomDocumentModal.Traits()
-        traits.handlesEvents = handleEvents
-        traits.handlesAllEvents = handleAllEvents
-        traits.redirectsMouse = redirectMouseAfterClosing
-        traits.closable = closable
-        traits.fullScreen = isFullScreen
-        traits.contentBelow = contentBelowBackground
-        traits.dynamicSize = dynamicSize
+        (traits.handlesEvents, traits.handlesAllEvents, traits.redirectsMouse) = (handleEvents, handleAllEvents, redirectMouseAfterClosing)
+        (traits.closable, traits.fullScreen, traits.contentBelow, traits.dynamicSize) = (closable, isFullScreen, contentBelowBackground, dynamicSize)
         traits.placed = chromePlacement != nil
         traits.visualEffect = isVisualEffectBackground
         traits.accepts = interactions?.accept != nil
@@ -522,10 +534,10 @@ public extension ModalPresentable {
 public extension LoomNavigationHost {
     var asksWhenReplaced: Bool { stack.contains { ($0 as? LoomScreenController)?.asksWhenReplaced == true } }
     func asksBeforeReplacing(keeping count: Int = 0, under boxes: [ModalPresentable] = [], then replace: @escaping () -> Void) -> Bool {
-        (stack.dropFirst(count) + boxes.flatMap { ($0 as? LoomNavigationHost)?.stack ?? ($0 as? LoomScreenModal).map { [$0.screen] + $0.pages } ?? [] }).reversed().contains { ($0 as? LoomScreenController)?.asksBeforeLeaving(then: replace) == true }
+        LoomModals.asks(stack.dropFirst(count) + boxes.flatMap(\.screens), then: replace)
     }
-    func replacing(keeping count: Int = 0, under boxes: [ModalPresentable] = [], _ replace: @escaping () -> Void) {
-        if !asksBeforeReplacing(keeping: count, under: boxes, then: replace) { replace() }
+    func replacing(keeping count: Int = 0, under boxes: [ModalPresentable] = [], dropping: Bool = false, _ replace: @escaping () -> Void) {
+        if !asksBeforeReplacing(keeping: count, under: boxes, then: { [weak self] in if dropping { self?.to(index: count - 1) }; replace() }) { replace() }
     }
 }
 
@@ -564,9 +576,7 @@ extension LoomNavigationHost: ModalPresentable {
     public func modalDidDisappear() { viewDidDisappear(true); stack.reversed().forEach { $0.didRemovedFromStack() } }
     public func modalMeasure(_ size: NSSize) { if dynamicSize { modal?.resize(to: size, animated: false) } }
     public func modalFirstResponder() -> LoomFocusTarget? { controller.firstResponder() }
-    public func modalLayout(_ frame: NSRect, duration: Double?, curve: String) {
-        updateFrame(frame, curve: duration.map { LoomCurve(kind: .timing(curve), duration: $0, delay: 0) })
-    }
+    public func modalLayout(_ frame: NSRect, duration: Double?, curve: String) { updateFrame(frame, curve: duration.map { LoomCurve(kind: .timing(curve), duration: $0, delay: 0) }) }
 }
 
 extension LoomDocumentModal {

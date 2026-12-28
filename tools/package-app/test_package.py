@@ -246,7 +246,7 @@ def no_whole_file_reads():
 
 
 class OldestSystemTests(unittest.TestCase):
-    OLDEST = {"GLIBC": "2.35", "GLIBCXX": "3.4.30"}
+    OLDEST = {"GLIBC": "2.35", "GLIBCXX": "3.4.30", "CXXABI": "1.3.13"}
 
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -276,7 +276,7 @@ class OldestSystemTests(unittest.TestCase):
         self.assertEqual(list(package.needed_versions(linux_program("$ORIGIN"))), [])
 
     def test_the_promised_versions_and_older_ones_pass(self):
-        self.put("Telegram.bin", ("libc.so.6", ["GLIBC_2.35", "GLIBC_2.2.5", "GLIBC_PRIVATE"]), ("libstdc++.so.6", ["GLIBCXX_3.4.30", "CXXABI_1.3.15"]))
+        self.put("Telegram.bin", ("libc.so.6", ["GLIBC_2.35", "GLIBC_2.2.5", "GLIBC_PRIVATE"]), ("libstdc++.so.6", ["GLIBCXX_3.4.30", "CXXABI_1.3.13", "CXXABI_1.3.9", "CXXABI_TM_1"]))
         self.put("lib/libold.so", ("libc.so.6", ["GLIBC_2.4"]))
         (self.output / "Info.plist").write_text("not a program")
         package.check_versions(self.output, self.OLDEST)
@@ -294,8 +294,20 @@ class OldestSystemTests(unittest.TestCase):
         self.assertEqual(self.refused(), ["Telegram.bin asks for GLIBC_ABI_DT_RELR, and the package promises to start with GLIBC_2.35"])
 
     def test_a_weak_version_does_not_stop_the_loader(self):
-        self.put("Telegram.bin", ("libc.so.6", ["GLIBC_2.39", "GLIBC_2.34"]), weak=("GLIBC_2.39",))
+        self.put("Telegram.bin", ("libc.so.6", ["GLIBC_2.39", "GLIBC_2.34"]), ("libstdc++.so.6", ["CXXABI_1.3.15"]), weak=("GLIBC_2.39", "CXXABI_1.3.15"))
         package.check_versions(self.output, self.OLDEST)
+
+    def test_newer_cxxabi_alone_stops_the_host_package(self):
+        oldest = json.loads((HOST / "package.json").read_text("utf-8"))["oldest"]
+        for file, version in (("Telegram.bin", "1.3.14"), ("lib/helper.so", "1.3.15")):
+            self.put(file, ("libc.so.6", ["GLIBC_2.34"]), ("libstdc++.so.6", ["GLIBCXX_3.4.30", "CXXABI_" + version]))
+        package.check_versions(self.output, {family: limit for family, limit in oldest.items() if family != "CXXABI"})
+        with self.assertRaises(SystemExit) as stopped:
+            package.check_versions(self.output, oldest)
+        self.assertEqual(str(stopped.exception).splitlines(), [
+            "Telegram.bin asks for CXXABI_1.3.14, and the package promises to start with CXXABI_1.3.13",
+            "lib/helper.so asks for CXXABI_1.3.15, and the package promises to start with CXXABI_1.3.13",
+        ])
 
     def test_the_app_promises_debian_12_and_ubuntu_22_04(self):
         self.assertEqual(json.loads((HOST / "package.json").read_text("utf-8"))["oldest"], self.OLDEST)
@@ -321,6 +333,30 @@ class LicenceTests(unittest.TestCase):
         with patch.object(package, "DOCUMENTS", self.root / "doc"), patch.object(package, "COMMON_LICENCES", self.root / "common"), \
                 patch("shutil.which", return_value="dpkg"), patch("subprocess.run", dpkg):
             package.library_licences(self.output, found, own)
+
+    def test_pacman_resolves_legacy_names_and_requires_the_spdx_exception(self):
+        common = self.root / "spdx"
+        exception = common / "exceptions/Linux-syscall-note.txt"
+        exception.parent.mkdir(parents=True)
+        gpl = common / "GPL-2.0-or-later.txt"
+        lgpl = common / "LGPL-3.0-or-later.txt"
+        for path in (gpl, lgpl, exception):
+            path.touch()
+        self.assertEqual(package.pacman_spdx_files("GPL2", common), [gpl])
+        self.assertEqual(package.pacman_spdx_files("LGPL3", common), [lgpl])
+        self.assertEqual(package.pacman_spdx_files("GPL-2.0-or-later WITH Linux-syscall-note", common), [gpl, exception])
+        for invalid in ("MIT", "GPL-2.0-or-later WITH Missing", "GPL-2.0-or-later WITH ../unknown", "GPL2 OR LGPL3"):
+            with self.subTest(identifier=invalid):
+                self.assertEqual(package.pacman_spdx_files(invalid, common), [])
+
+    def test_telegram_supplies_the_libcom_err_notice(self):
+        description = json.loads((HOST / "package.json").read_text("utf-8"))
+        name = "LICENSE-libcom_err.txt"
+        notice = package.licence_text(HOST, description["licenses"][name])
+        self.assertIn(b"MIT Student Information Processing Board", notice)
+        self.assertIn(b"Redistributions in binary form must reproduce", notice)
+        (self.output / name).write_bytes(notice)
+        package.library_licences(self.output, {"libcom_err.so.2": "/usr/lib/libcom_err.so.2"}, description["libraries"])
 
     def test_every_packed_library_gets_its_licence(self):
         swift = self.root / "toolchain/usr/lib/swift/linux/libswiftCore.so"
@@ -599,6 +635,24 @@ class TelegramPackageTests(unittest.TestCase):
             data = (output / source.name / strings.name).read_bytes()
             self.assertEqual(plistlib.loads(data, fmt=plistlib.FMT_BINARY), {"Window": "Window"})
 
+    def test_english_strings_are_read_without_plutil(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            source, output = root / "en.lproj", root / "products"
+            source.mkdir()
+            output.mkdir()
+            strings = source / "Localizable.strings"
+            strings.write_bytes(('// a comment\r\n/* "no" = "entry"; */\r\n"a" = "1\\n2\\t\\"3\\" \\\\ \\U00e9";\r\n'
+                                 'bare.key = "two\r\nlines";\r\n').encode("utf-16"))
+            package.copy_data(root, "en.lproj/Localizable.strings", output)
+            data = (output / "en.lproj/Localizable.strings").read_bytes()
+            self.assertEqual(plistlib.loads(data, fmt=plistlib.FMT_BINARY), {"a": '1\n2\t"3" \\ \u00e9', "bare.key": "two\r\nlines"})
+
+            strings.write_bytes('"a" = "1";\n"b" = "2"\n"c" = "3";\n'.encode("utf-16"))
+            with self.assertRaises(SystemExit) as stopped:
+                package.copy_data(root, "en.lproj/Localizable.strings", output)
+            self.assertIn("Localizable.strings:2:", str(stopped.exception.code))
+
     @unittest.skipUnless(package.SYSTEM == "Linux", "WebKitGTK runs on Linux")
     def test_webkit_is_packed_as_an_executable_beside_telegram(self):
         script = package.load(HOST / "build.py")
@@ -631,7 +685,7 @@ class TelegramPackageTests(unittest.TestCase):
 
     def test_the_app_and_every_helper_of_the_build_script_are_packed(self):
         app = package.App(HOST)
-        self.assertEqual("DocumentRecognitionService" in app.programs, package.SYSTEM != "Windows")
+        self.assertIn(package.PROGRAM("DocumentRecognitionService"), app.programs)
         helpers = package.load(HOST / "build.py").HELPERS
         self.assertEqual(app.programs, [package.PROGRAM(name) for name in ("Telegram", *(name for names in helpers.values() for name in names))])
         for folder, names in helpers.items():
@@ -739,6 +793,16 @@ class TelegramPackageTests(unittest.TestCase):
         self.assertEqual(products, HOST / ".build/release")
         self.assertEqual([call.args[2:] for call in run.call_args_list], [(app.engine, engine), (app.script, "--configuration", "release", "--engine", engine)])
 
+    def test_foreign_cargo_target_is_rejected_before_building(self):
+        build = package.load(HOST / "build.py")
+        for system, host, target in (("Windows", "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"),
+                                     ("Darwin", "aarch64-apple-darwin", "x86_64-apple-darwin")):
+            with self.subTest(system=system), patch.object(build, "SYSTEM", system), patch.object(sys, "argv", ["build.py", "--engine", str(HOST), "--unchecked"]), \
+                    patch.dict(os.environ, {"CARGO_BUILD_TARGET": target}), patch.object(build, "run", return_value=f"host: {host}\n") as run:
+                with self.assertRaisesRegex(SystemExit, f"{system}.*{target}.*{host}"):
+                    build.main()
+                run.assert_called_once_with("cargo", "-vV", cwd=build.WINDOW, output=subprocess.PIPE)
+
     def test_cargo_outputs_stay_where_swift_and_packaging_look_for_them(self):
         build = package.load(HOST / "build.py")
 
@@ -751,24 +815,27 @@ class TelegramPackageTests(unittest.TestCase):
             (engine / "Package.swift").touch()
             grammars = engine / "grammars.dat"
             grammars.touch()
-            for system in ("Linux", "Windows", "Darwin"):
-                for target in (None, str(engine / "external target"), "relative target"):
-                    with self.subTest(system=system, target=target):
+            for system, host in (("Linux", "x86_64-unknown-linux-gnu"), ("Windows", "x86_64-pc-windows-msvc"), ("Darwin", "aarch64-apple-darwin")):
+                cases = [{}, {"CARGO_TARGET_DIR": str(engine / "external target")}, {"CARGO_TARGET_DIR": "relative target"},
+                         {"CARGO_BUILD_TARGET": host}, {"CARGO_BUILD_TARGET": "host-tuple"}]
+                for environment in cases:
+                    with self.subTest(system=system, environment=environment):
                         outputs, variables = {}, {}
 
                         def run(*command, **options):
+                            if command == ("cargo", "-vV"):
+                                return f"host: {host}\n"
                             if command[0] == "cargo":
                                 cargo = command[:command.index("--")] if "--" in command else command
                                 destination = cargo[cargo.index("--target-dir") + 1] if "--target-dir" in cargo else os.environ.get("CARGO_TARGET_DIR", "target")
                                 cwd = Path(options["cwd"])
-                                outputs[cwd] = (cwd / destination / "release").resolve()
+                                outputs[cwd] = (cwd / destination / os.environ.get("CARGO_BUILD_TARGET", "") / "release").resolve()
                             elif command[:2] == ("swift", "build"):
                                 variables.update(options)
                                 raise ReachedSwift()
                             else:
                                 self.fail(f"Unexpected command: {command}")
 
-                        environment = {} if target is None else {"CARGO_TARGET_DIR": target}
                         with patch.dict(os.environ, environment, clear=True), patch.object(sys, "argv", ["build.py", "--engine", str(engine), "--scratch", scratch, "--jobs", "1", "--unchecked"]), \
                                 patch.object(build, "SYSTEM", system), patch.object(build, "run", side_effect=run), \
                                 patch.object(build, "inputs", return_value=None), patch.object(build, "GRAMMARS", grammars), patch.object(build, "rust_library"), \
@@ -797,6 +864,7 @@ class WindowsPackageTests(unittest.TestCase):
                          "app/.build/helpers-build/release/Retired_Helper.resources/old.loomb", "app/.build/helpers-build/release/Fonts_Fonts.resources/old.otf"):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_bytes(b"x")
+            (root / "app/data/en.lproj/Localizable.strings").write_text('"a" = "b";', encoding="utf-16")
             description = {"script": "build.py", "engine": "stage.py", "programs": ["Telegram"], "data": ["data/*.lproj/Localizable.strings"],
                            "licenses": {"LICENSE.txt": "LICENSE"}, "desktop": {"entry": "telegram.desktop", "icon": "logo.png"}, "smoke": []}
             (root / "app/package.json").write_text(json.dumps(description))
@@ -832,7 +900,8 @@ def build_helpers(output, jobs):
                     app = package.App(root / "app", jobs=jobs)
                     app.collect(output, *app.build("release"))
                     stage, build = (call.args for call in run.call_args_list[:2])
-                self.assertEqual(stage, (sys.executable, "-B", app.engine, root / "engine"))
+                self.assertEqual(stage, (sys.executable, "-B", app.engine, root / "engine",
+                                         *(("--jobs", jobs) if jobs is not None else ())))
                 self.assertEqual(build, (sys.executable, "-B", app.script, "--configuration", "release", "--engine", root / "engine",
                                          *(("--jobs", jobs) if jobs is not None else ())))
                 self.assertEqual((output / "helper-jobs.txt").read_text(), str(helper_jobs))
@@ -997,6 +1066,7 @@ class LinuxPackageTests(unittest.TestCase):
                      "app/.build/helpers-build/release/Retired_Helper.bundle/old.loomb", "app/.build/helpers-build/release/Fonts_Fonts.resources/old.otf",
                      "app/data/de.lproj/Localizable.strings", "app/data/duck.tgs", "app/data/zoneinfo/zones.res"):
             self.put(name)
+        (self.root / "app/data/en.lproj/Localizable.strings").write_text('"a" = "b";', encoding="utf-16")
         package.load(HOST / "build.py").copy_plane(self.root / "app/.build/debug")
         self.link("app/.build/debug/en.lproj", "app/data/en.lproj")
         self.link("app/.build/debug/duck.tgs", "app/data/duck.tgs")
@@ -1320,6 +1390,20 @@ class LinuxPackageTests(unittest.TestCase):
         self.assertEqual(links.read_text(), f"[Default Applications]\n{tg}={other};\n"
                          f"[Added Associations]\n{tg}={other};\n{removed}")
 
+    @unittest.skipUnless(sys.platform == "linux", "a script for Linux")
+    def test_uninstall_removes_a_final_handler_from_a_crlf_list(self):
+        self.installed()
+        tg = "x-scheme-handler/tg"
+        default = f"[Default Applications]\r\n{tg}="
+        added = f"[Added Associations]\r\n{tg}="
+        kept = f"[Removed Associations]\r\n{tg}=telegram.desktop\r\n"
+        links = self.put("config/mimeapps.list", "")
+        links.write_bytes(f"{default}other.desktop;telegram.desktop\r\n"
+                          f"{added}telegram.desktop\r\n{kept}".encode())
+        self.assertEqual(self.script("uninstall").returncode, 0)
+        self.assertEqual(links.read_bytes(), f"{default}other.desktop;\r\n"
+                         f"[Added Associations]\r\n{kept}".encode())
+
     def started(self):
         return (self.root / "started").read_text().split() if (self.root / "started").exists() else []
 
@@ -1415,6 +1499,25 @@ class LinuxPackageTests(unittest.TestCase):
                     old.touch()
                 self.assertEqual(self.script("add-to-menu", "--moved").returncode, 0)
                 self.assertEqual(entry.read_text(), written.replace(str(first), str(self.output)))
+
+    @unittest.skipUnless(sys.platform == "linux", "a script for Linux")
+    def test_the_menu_follows_the_binary_when_only_its_old_launcher_remains(self):
+        for kind in ("missing binary", "working copy", "other launcher", "incomplete new copy"):
+            with self.subTest(kind=kind):
+                entry = self.installed(kind)
+                written, first = entry.read_text(), self.output
+                launcher = package.LAUNCHER.replace("@PROGRAM@", "Telegram.bin")
+                self.put(f"{kind}/Telegram", launcher if kind != "other launcher" else "#!/bin/sh\nexit 0\n").chmod(0o755)
+                if kind == "working copy":
+                    self.put(f"{kind}/Telegram.bin").chmod(0o755)
+                self.output = self.root / f"Moved {kind}"
+                shutil.copytree(first, self.output)
+                self.put(f"Moved {kind}/Telegram", launcher).chmod(0o755)
+                if kind != "incomplete new copy":
+                    self.put(f"Moved {kind}/Telegram.bin").chmod(0o755)
+                self.assertEqual(self.script("add-to-menu", "--moved").returncode, 0)
+                expected = written.replace(str(first), str(self.output)) if kind == "missing binary" else written
+                self.assertEqual(entry.read_text(), expected)
 
     @unittest.skipUnless(sys.platform == "linux", "a script for Linux")
     def test_the_menu_entry_survives_a_missing_template_and_follows_the_next_start(self):
